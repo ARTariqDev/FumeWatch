@@ -9,6 +9,8 @@ import {
 } from "react";
 import gsap from "gsap";
 import type mapboxgl from "mapbox-gl";
+import type { ViirsHotspot } from "@/lib/firms-viirs";
+import { PAKISTAN_BOUNDARY_GEOJSON } from "@/lib/pakistan-geo";
 
 export interface PakistanCity {
   id: string;
@@ -93,15 +95,18 @@ export interface GlobeStageHandle {
   ) => Promise<boolean>;
   returnToOrbit: () => Promise<boolean>;
   focusCity: (city: PakistanCity, drawerOpen: boolean) => void;
+  focusHotspot: (hotspot: ViirsHotspot, drawerOpen: boolean) => void;
   resetPakistan: (drawerOpen: boolean) => void;
   setViewMode: (mode: MapViewMode) => Promise<void>;
 }
 
 interface GlobeStageProps {
   slotRef: React.RefObject<HTMLDivElement | null>;
+  hotspots: ViirsHotspot[];
   selectedCityId: string | null;
+  selectedHotspotId: string | null;
   onSelectCity: (city: PakistanCity) => void;
-  onOrbitLngChange?: (lng: number) => void;
+  onSelectHotspot: (hotspot: ViirsHotspot) => void;
 }
 
 const TILE_SIZE = 512;
@@ -116,7 +121,6 @@ const PAKISTAN_BOUNDS: [[number, number], [number, number]] = [
   [77.84, 37.09],
 ];
 
-// Firewatch-signature warm obsidian & glowing ember atmospheric horizon
 const EMBER_FOG = {
   color: "rgb(22, 13, 10)",
   "high-color": "rgb(138, 44, 18)",
@@ -286,14 +290,54 @@ function buildCitiesGeoJson() {
   };
 }
 
+function buildHotspotsGeoJson(hotspots: ViirsHotspot[]) {
+  return {
+    type: "FeatureCollection" as const,
+    features: hotspots.map((h) => ({
+      type: "Feature" as const,
+      geometry: {
+        type: "Point" as const,
+        coordinates: [h.lng, h.lat],
+      },
+      properties: {
+        id: h.id,
+        frp: h.frp,
+        confidence: h.confidence,
+        satellite: h.satellite,
+        acqDate: h.acqDate,
+        acqTime: h.acqTime,
+        nearestCityName: h.nearestCityName,
+        distanceKm: h.distanceKm,
+        brightTi4: h.brightTi4 ?? 0,
+      },
+    })),
+  };
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
 export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
   function GlobeStage(
-    { slotRef, selectedCityId, onSelectCity, onOrbitLngChange },
+    {
+      slotRef,
+      hotspots,
+      selectedCityId,
+      selectedHotspotId,
+      onSelectCity,
+      onSelectHotspot,
+    },
     ref,
   ) {
     const shellRef = useRef<HTMLDivElement | null>(null);
     const canvasHostRef = useRef<HTMLDivElement | null>(null);
     const mapRef = useRef<mapboxgl.Map | null>(null);
+    const popupRef = useRef<mapboxgl.Popup | null>(null);
     const modeRef = useRef<"boot" | "intro" | "orbit" | "flight" | "app">(
       "boot",
     );
@@ -313,19 +357,33 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       padT: 0,
       padB: 0,
     });
+
+    const hotspotsRef = useRef<ViirsHotspot[]>(hotspots);
     const onSelectCityRef = useRef(onSelectCity);
-    const onOrbitLngChangeRef = useRef(onOrbitLngChange);
+    const onSelectHotspotRef = useRef(onSelectHotspot);
 
     const token = process.env.NEXT_PUBLIC_MAPBOX_TOKEN?.trim() || "";
     const [failed, setFailed] = useState(false);
+
+    useEffect(() => {
+      hotspotsRef.current = hotspots;
+      const map = mapRef.current;
+      if (!map || !map.isStyleLoaded()) return;
+      const source = map.getSource("viirs-hotspots") as
+        | mapboxgl.GeoJSONSource
+        | undefined;
+      if (source) {
+        source.setData(buildHotspotsGeoJson(hotspots));
+      }
+    }, [hotspots]);
 
     useEffect(() => {
       onSelectCityRef.current = onSelectCity;
     }, [onSelectCity]);
 
     useEffect(() => {
-      onOrbitLngChangeRef.current = onOrbitLngChange;
-    }, [onOrbitLngChange]);
+      onSelectHotspotRef.current = onSelectHotspot;
+    }, [onSelectHotspot]);
 
     const applyCamera = () => {
       const map = mapRef.current;
@@ -410,7 +468,6 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       let cancelled = false;
       let visible = true;
       let pendingMs = 0;
-      let telemetryThrottle = 0;
       let mapInstance: mapboxgl.Map | null = null;
       let initObserver: ResizeObserver | null = null;
       let layoutObserver: ResizeObserver | null = null;
@@ -464,6 +521,12 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
 
             mapInstance = map;
             mapRef.current = map;
+            popupRef.current = new mapboxglLib.Popup({
+              closeButton: false,
+              closeOnClick: false,
+              offset: 12,
+              className: "fw-hotspot-popup",
+            });
             setMapInteractive(map, false, false);
 
             map.on("style.load", () => {
@@ -477,34 +540,64 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
               map.resize();
               map.setFog(EMBER_FOG);
 
-              if (!map.getSource("pakistan-cities")) {
-                map.addSource("pakistan-cities", {
+              // Crisp Pakistan national boundary highlight beneath hotspots
+              if (!map.getSource("pakistan-boundary")) {
+                map.addSource("pakistan-boundary", {
                   type: "geojson",
-                  data: buildCitiesGeoJson(),
+                  data: PAKISTAN_BOUNDARY_GEOJSON,
                 });
               }
 
-              if (!map.getLayer("pakistan-cities-glow")) {
+              if (!map.getLayer("pakistan-boundary-fill")) {
                 map.addLayer({
-                  id: "pakistan-cities-glow",
-                  type: "circle",
-                  source: "pakistan-cities",
+                  id: "pakistan-boundary-fill",
+                  type: "fill",
+                  source: "pakistan-boundary",
                   paint: {
-                    "circle-radius": [
+                    "fill-color": "#ff6a32",
+                    "fill-opacity": [
                       "interpolate",
                       ["linear"],
                       ["zoom"],
                       1,
-                      12,
+                      0.07,
                       5,
-                      18,
-                      10,
-                      24,
+                      0.045,
+                      9,
+                      0.02,
                     ],
-                    "circle-color": "#ff6a32",
-                    "circle-opacity": 0.28,
-                    "circle-blur": 0.78,
                   },
+                });
+              }
+
+              if (!map.getLayer("pakistan-boundary-line")) {
+                map.addLayer({
+                  id: "pakistan-boundary-line",
+                  type: "line",
+                  source: "pakistan-boundary",
+                  paint: {
+                    "line-color": "#ff7a45",
+                    "line-width": [
+                      "interpolate",
+                      ["linear"],
+                      ["zoom"],
+                      1,
+                      1,
+                      5,
+                      1.5,
+                      9,
+                      2,
+                    ],
+                    "line-opacity": 0.58,
+                  },
+                });
+              }
+
+              // Reference cities layer (subtle rings — basemap already provides crisp city names)
+              if (!map.getSource("pakistan-cities")) {
+                map.addSource("pakistan-cities", {
+                  type: "geojson",
+                  data: buildCitiesGeoJson(),
                 });
               }
 
@@ -513,54 +606,193 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                   id: "pakistan-cities-dot",
                   type: "circle",
                   source: "pakistan-cities",
+                  minzoom: 3.5,
+                  paint: {
+                    "circle-radius": [
+                      "interpolate",
+                      ["linear"],
+                      ["zoom"],
+                      3.5,
+                      3.5,
+                      9,
+                      5.5,
+                    ],
+                    "circle-color": "#141311",
+                    "circle-stroke-color": "#f0ece5",
+                    "circle-stroke-width": 1.4,
+                  },
+                });
+              }
+
+              // Live NASA FIRMS VIIRS Hotspots (GPU-accelerated circle layers ON TOP)
+              if (!map.getSource("viirs-hotspots")) {
+                map.addSource("viirs-hotspots", {
+                  type: "geojson",
+                  data: buildHotspotsGeoJson(hotspotsRef.current),
+                });
+              }
+
+              if (!map.getLayer("viirs-hotspots-glow")) {
+                map.addLayer({
+                  id: "viirs-hotspots-glow",
+                  type: "circle",
+                  source: "viirs-hotspots",
                   paint: {
                     "circle-radius": [
                       "interpolate",
                       ["linear"],
                       ["zoom"],
                       1,
-                      3.2,
-                      5,
-                      4.8,
-                      10,
-                      6.2,
+                      [
+                        "interpolate",
+                        ["linear"],
+                        ["get", "frp"],
+                        0,
+                        6,
+                        40,
+                        10,
+                        150,
+                        16,
+                      ],
+                      6,
+                      [
+                        "interpolate",
+                        ["linear"],
+                        ["get", "frp"],
+                        0,
+                        10,
+                        40,
+                        16,
+                        150,
+                        26,
+                      ],
+                      11,
+                      [
+                        "interpolate",
+                        ["linear"],
+                        ["get", "frp"],
+                        0,
+                        16,
+                        40,
+                        24,
+                        150,
+                        38,
+                      ],
                     ],
-                    "circle-color": "#ff7a45",
-                    "circle-stroke-color": "#0b0b0a",
-                    "circle-stroke-width": 1.3,
+                    "circle-color": [
+                      "interpolate",
+                      ["linear"],
+                      ["get", "frp"],
+                      0,
+                      "#d3321d",
+                      15,
+                      "#ff6a32",
+                      60,
+                      "#ffb347",
+                      180,
+                      "#fff1c9",
+                    ],
+                    "circle-opacity": 0.34,
+                    "circle-blur": 0.85,
                   },
                 });
               }
 
-              if (!map.getLayer("pakistan-cities-label")) {
+              if (!map.getLayer("viirs-hotspots-core")) {
                 map.addLayer({
-                  id: "pakistan-cities-label",
-                  type: "symbol",
-                  source: "pakistan-cities",
-                  minzoom: 4.2,
-                  layout: {
-                    "text-field": ["upcase", ["get", "name"]],
-                    "text-font": ["DIN Pro Medium", "Arial Unicode MS Regular"],
-                    "text-size": 10,
-                    "text-letter-spacing": 0.16,
-                    "text-offset": [0, 1.35],
-                    "text-anchor": "top",
-                    "text-allow-overlap": false,
-                  },
+                  id: "viirs-hotspots-core",
+                  type: "circle",
+                  source: "viirs-hotspots",
                   paint: {
-                    "text-color": "#f0ece5",
-                    "text-halo-color": "#0b0b0a",
-                    "text-halo-width": 1.6,
+                    "circle-radius": [
+                      "interpolate",
+                      ["linear"],
+                      ["zoom"],
+                      1,
+                      [
+                        "interpolate",
+                        ["linear"],
+                        ["get", "frp"],
+                        0,
+                        2.1,
+                        50,
+                        3.4,
+                        150,
+                        4.8,
+                      ],
+                      6,
+                      [
+                        "interpolate",
+                        ["linear"],
+                        ["get", "frp"],
+                        0,
+                        3.2,
+                        50,
+                        5.2,
+                        150,
+                        7.5,
+                      ],
+                      11,
+                      [
+                        "interpolate",
+                        ["linear"],
+                        ["get", "frp"],
+                        0,
+                        4.8,
+                        50,
+                        7.4,
+                        150,
+                        10.5,
+                      ],
+                    ],
+                    "circle-color": [
+                      "interpolate",
+                      ["linear"],
+                      ["get", "frp"],
+                      0,
+                      "#e04224",
+                      15,
+                      "#ff6a32",
+                      60,
+                      "#ffbe55",
+                      160,
+                      "#fff5d6",
+                    ],
+                    "circle-stroke-color": "#0b0b0a",
+                    "circle-stroke-width": [
+                      "interpolate",
+                      ["linear"],
+                      ["zoom"],
+                      2,
+                      0.4,
+                      8,
+                      1.1,
+                    ],
                   },
                 });
               }
 
-              // Subtle GSAP ember pulse on GPU circle layer
+              if (!map.getLayer("viirs-selected-ring")) {
+                map.addLayer({
+                  id: "viirs-selected-ring",
+                  type: "circle",
+                  source: "viirs-hotspots",
+                  filter: ["==", ["get", "id"], ""],
+                  paint: {
+                    "circle-radius": 13,
+                    "circle-color": "rgba(255, 106, 50, 0.12)",
+                    "circle-stroke-color": "#f0ece5",
+                    "circle-stroke-width": 1.8,
+                  },
+                });
+              }
+
+              // Subtle GSAP thermal pulse on VIIRS glow layer
               if (!prefersReducedMotion()) {
-                const pulse = { opacity: 0.22 };
+                const pulse = { opacity: 0.24 };
                 pulseTween = gsap.to(pulse, {
-                  opacity: 0.45,
-                  duration: 1.9,
+                  opacity: 0.48,
+                  duration: 1.8,
                   repeat: -1,
                   yoyo: true,
                   ease: "sine.inOut",
@@ -569,10 +801,10 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                       visible &&
                       !document.hidden &&
                       map.isStyleLoaded() &&
-                      map.getLayer("pakistan-cities-glow")
+                      map.getLayer("viirs-hotspots-glow")
                     ) {
                       map.setPaintProperty(
-                        "pakistan-cities-glow",
+                        "viirs-hotspots-glow",
                         "circle-opacity",
                         pulse.opacity,
                       );
@@ -580,6 +812,59 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                   },
                 });
               }
+
+              // Hover & click interactions on live VIIRS hotspots
+              map.on("mouseenter", "viirs-hotspots-core", (e) => {
+                if (modeRef.current !== "app") return;
+                map.getCanvas().style.cursor = "pointer";
+                const feature = e.features?.[0] as
+                  | {
+                      geometry?: { coordinates?: [number, number] };
+                      properties?: {
+                        frp?: number;
+                        confidence?: string;
+                        satellite?: string;
+                        acqDate?: string;
+                        acqTime?: string;
+                        nearestCityName?: string;
+                        distanceKm?: number;
+                      };
+                    }
+                  | undefined;
+                const coords = feature?.geometry?.coordinates;
+                const props = feature?.properties;
+                if (!coords || !props || !popupRef.current) return;
+
+                const html = `
+                  <div class="fw-popup-body">
+                    <div class="fw-popup-head">
+                      <span>VIIRS ${escapeHtml(String(props.satellite || "N20"))}</span>
+                      <span class="fw-popup-conf">${escapeHtml(String(props.confidence || "nominal").toUpperCase())}</span>
+                    </div>
+                    <div class="fw-popup-frp">${Number(props.frp || 0).toFixed(1)} <span>MW FRP</span></div>
+                    <div class="fw-popup-meta">${escapeHtml(String(props.acqDate || ""))} &middot; ${escapeHtml(String(props.acqTime || ""))}</div>
+                    <div class="fw-popup-city">${Number(props.distanceKm || 0)} km from ${escapeHtml(String(props.nearestCityName || ""))}</div>
+                  </div>
+                `;
+                popupRef.current.setLngLat(coords).setHTML(html).addTo(map);
+              });
+
+              map.on("mouseleave", "viirs-hotspots-core", () => {
+                map.getCanvas().style.cursor = "";
+                popupRef.current?.remove();
+              });
+
+              map.on("click", "viirs-hotspots-core", (e) => {
+                if (modeRef.current !== "app") return;
+                const feature = e.features?.[0] as
+                  | { properties?: { id?: string } }
+                  | undefined;
+                const id = feature?.properties?.id;
+                const match = hotspotsRef.current.find((h) => h.id === id);
+                if (match) {
+                  onSelectHotspotRef.current(match);
+                }
+              });
 
               map.on("mouseenter", "pakistan-cities-dot", () => {
                 if (modeRef.current === "app") {
@@ -648,12 +933,6 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                     cameraRef.current.lng += 360;
                   }
                   applyCamera();
-
-                  telemetryThrottle += stepMs;
-                  if (telemetryThrottle > 160) {
-                    telemetryThrottle = 0;
-                    onOrbitLngChangeRef.current?.(cameraRef.current.lng);
-                  }
                 };
                 gsap.ticker.add(spinTicker);
               }
@@ -712,6 +991,8 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
           gsap.ticker.remove(spinTicker);
         }
         gsap.killTweensOf(cameraRef.current);
+        popupRef.current?.remove();
+        popupRef.current = null;
         document.documentElement.classList.remove("map-locked");
         if (mapInstance) {
           mapInstance.remove();
@@ -721,41 +1002,53 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       };
     }, [token, slotRef]);
 
+    // Highlight selected city
     useEffect(() => {
       const map = mapRef.current;
       if (!map || !map.isStyleLoaded() || !map.getLayer("pakistan-cities-dot")) {
         return;
       }
-      map.setPaintProperty("pakistan-cities-dot", "circle-color", [
-        "case",
-        ["==", ["get", "id"], selectedCityId ?? ""],
-        "#f0ece5",
-        "#ff7a45",
-      ]);
       map.setPaintProperty("pakistan-cities-dot", "circle-stroke-color", [
         "case",
         ["==", ["get", "id"], selectedCityId ?? ""],
         "#ff6a32",
-        "#0b0b0a",
+        "#f0ece5",
       ]);
       map.setPaintProperty("pakistan-cities-dot", "circle-radius", [
         "case",
         ["==", ["get", "id"], selectedCityId ?? ""],
-        7.5,
-        ["interpolate", ["linear"], ["zoom"], 1, 3.2, 5, 4.8, 10, 6.2],
+        7,
+        ["interpolate", ["linear"], ["zoom"], 3.5, 3.5, 9, 5.5],
       ]);
     }, [selectedCityId]);
+
+    // Highlight selected VIIRS hotspot
+    useEffect(() => {
+      const map = mapRef.current;
+      if (!map || !map.isStyleLoaded() || !map.getLayer("viirs-selected-ring")) {
+        return;
+      }
+      map.setFilter("viirs-selected-ring", [
+        "==",
+        ["get", "id"],
+        selectedHotspotId ?? "",
+      ]);
+    }, [selectedHotspotId]);
 
     useImperativeHandle(
       ref,
       () => ({
-        async flyToPakistan(drawerOpen: boolean, initialCity?: PakistanCity | null) {
+        async flyToPakistan(
+          drawerOpen: boolean,
+          initialCity?: PakistanCity | null,
+        ) {
           const ok = await readyPromiseRef.current?.promise;
           const map = mapRef.current;
           const shell = shellRef.current;
           if (!ok || !map || !shell) return false;
 
           gsap.killTweensOf(cameraRef.current);
+          popupRef.current?.remove();
           modeRef.current = "flight";
           viewModeRef.current = "2d";
           setMapInteractive(map, false, false);
@@ -841,6 +1134,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
           if (!map || !shell) return false;
 
           gsap.killTweensOf(cameraRef.current);
+          popupRef.current?.remove();
           modeRef.current = "flight";
           setMapInteractive(map, false, false);
           syncFromMap();
@@ -889,6 +1183,21 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
             bearing: viewModeRef.current === "3d" ? -14 : 0,
             padding: pad,
             duration: prefersReducedMotion() ? 10 : 1050,
+          });
+        },
+
+        focusHotspot(hotspot: ViirsHotspot, drawerOpen: boolean) {
+          const map = mapRef.current;
+          if (!map || modeRef.current !== "app") return;
+          gsap.killTweensOf(cameraRef.current);
+          const pad = getAppPadding(drawerOpen);
+          map.easeTo({
+            center: [hotspot.lng, hotspot.lat],
+            zoom: 11.4,
+            pitch: viewModeRef.current === "3d" ? 52 : 0,
+            bearing: viewModeRef.current === "3d" ? -14 : 0,
+            padding: pad,
+            duration: prefersReducedMotion() ? 10 : 900,
           });
         },
 
@@ -952,7 +1261,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
         ref={shellRef}
         className={`fw-globe-shell ${showFallback ? "is-ready" : ""}`}
         role="region"
-        aria-label="Interactive rotating Earth globe centered on Pakistan"
+        aria-label="Interactive rotating Earth globe showing live VIIRS fire hotspots in Pakistan"
       >
         {!showFallback ? (
           <div ref={canvasHostRef} className="fw-globe-canvas" />

@@ -1,5 +1,5 @@
 const SOURCES = [
-  { name: "NASA FIRMS", detail: "Active fire detections (VIIRS & MODIS)" },
+  { name: "NASA FIRMS", detail: "Active VIIRS 375m fire detections" },
   { name: "NASA POWER", detail: "Boundary-layer wind & meteorology" },
   { name: "OpenAQ", detail: "Ground air-quality monitoring stations" },
 ] as const;

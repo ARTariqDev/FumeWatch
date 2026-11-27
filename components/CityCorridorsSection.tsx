@@ -9,10 +9,12 @@ import { PAKISTAN_CITIES, type PakistanCity } from "./GlobeStage";
 gsap.registerPlugin(useGSAP, ScrollTrigger);
 
 interface CityCorridorsSectionProps {
+  cityCounts?: Record<string, number>;
   onLaunchCity: (city: PakistanCity) => void;
 }
 
 export function CityCorridorsSection({
+  cityCounts,
   onLaunchCity,
 }: CityCorridorsSectionProps) {
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -183,7 +185,9 @@ export function CityCorridorsSection({
                     {city.corridor}
                   </span>
                   <span className="hidden font-mono text-[10px] tracking-[0.1em] text-[#756d63] transition-colors group-hover:text-[#0b0b0a]/70 md:inline">
-                    {city.lat.toFixed(2)}&deg;N {city.lng.toFixed(2)}&deg;E
+                    {cityCounts && cityCounts[city.id] !== undefined
+                      ? `${cityCounts[city.id]} VIIRS HOTSPOTS`
+                      : `${city.lat.toFixed(2)}°N ${city.lng.toFixed(2)}°E`}
                   </span>
                   <span
                     data-row-arrow

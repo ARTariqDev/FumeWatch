@@ -1,10 +1,11 @@
 "use client";
 
 import "./hero.css";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
+import type { ViirsHotspot, ViirsHotspotsPayload } from "@/lib/firms-viirs";
 import Button from "./Button";
 import {
   GlobeStage,
@@ -16,24 +17,36 @@ import {
 import { Navbar } from "./Navbar";
 import { AirshedPipelineSection } from "./AirshedPipelineSection";
 import { CityCorridorsSection } from "./CityCorridorsSection";
+import { SidebarCityMenu } from "./SidebarCityMenu";
 import { SiteFooter } from "./SiteFooter";
 
 gsap.registerPlugin(useGSAP, ScrollTrigger);
 
 type HeroPhase = "orbit" | "flying" | "app" | "returning";
+type FeedStatus = "loading" | "ready" | "error";
 
 const CONTOUR_PATHS = Array.from({ length: 5 }, (_, index) => {
   const y = 30 * index;
   return `M-60 ${160 + y} C70 ${110 + y} 105 ${225 + y} 224 ${180 + y} S365 ${88 + y} 498 ${144 + y} 615 ${215 + y} 744 ${160 + y} 872 ${84 + y} 1015 ${148 + y} 1134 ${232 + y} 1280 ${156 + y}`;
 });
 
-const AQI_BANDS = [
-  { label: "Good", color: "#3FB68B" },
-  { label: "Amber", color: "#F2B544" },
-  { label: "Ember", color: "#FF6A32" },
-  { label: "Severe", color: "#E04224" },
-  { label: "Hazard", color: "#8C1D18" },
+const DAY_WINDOWS = [
+  { days: 1, label: "24H" },
+  { days: 2, label: "48H" },
+  { days: 5, label: "5D" },
 ] as const;
+
+function approxDistanceKm(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number,
+): number {
+  const avgLatRad = (((lat1 + lat2) / 2) * Math.PI) / 180;
+  const dLat = (lat2 - lat1) * 111.32;
+  const dLon = (lon2 - lon1) * 111.32 * Math.cos(avgLatRad);
+  return Math.hypot(dLat, dLon);
+}
 
 export function FumeWatchExperience() {
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -48,10 +61,61 @@ export function FumeWatchExperience() {
   const [viewMode, setViewMode] = useState<MapViewMode>("2d");
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [selectedCityId, setSelectedCityId] = useState<string | null>(null);
-  const [orbitLng, setOrbitLng] = useState(66);
+  const [selectedHotspotId, setSelectedHotspotId] = useState<string | null>(
+    null,
+  );
+  const [dayRange, setDayRange] = useState<number>(2);
+  const [feedStatus, setFeedStatus] = useState<FeedStatus>("loading");
+  const [feedError, setFeedError] = useState<string | null>(null);
+  const [feedData, setFeedData] = useState<ViirsHotspotsPayload | null>(null);
 
   const expanded = phase === "flying" || phase === "app";
   const showMapChrome = phase === "app";
+
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const handleChangeDayRange = useCallback((days: number) => {
+    setFeedStatus("loading");
+    setFeedError(null);
+    setDayRange(days);
+  }, []);
+
+  const handleRefreshFeed = useCallback(() => {
+    setFeedStatus("loading");
+    setFeedError(null);
+    setReloadNonce((n) => n + 1);
+  }, []);
+
+  // Load live VIIRS hotspots in parallel on mount (no waterfall with Mapbox init)
+  useEffect(() => {
+    const controller = new AbortController();
+
+    fetch(`/api/hotspots?days=${dayRange}`, { signal: controller.signal })
+      .then(async (res) => {
+        const data = (await res.json()) as ViirsHotspotsPayload & {
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        return data;
+      })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setFeedData(data);
+        setFeedError(null);
+        setFeedStatus("ready");
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setFeedError(
+          err instanceof Error ? err.message : "Failed to load VIIRS hotspots",
+        );
+        setFeedStatus("error");
+      });
+
+    return () => controller.abort();
+  }, [dayRange, reloadNonce]);
 
   // Global scroll progress bar on the navbar + subtle contour drift
   useGSAP(
@@ -191,6 +255,7 @@ export function FumeWatchExperience() {
       setPhase("flying");
       setDrawerOpen(true);
       setSelectedCityId(city?.id ?? null);
+      setSelectedHotspotId(null);
       const ok = await globeRef.current?.flyToPakistan(true, city ?? null);
       setPhase(ok ? "app" : "orbit");
     },
@@ -205,6 +270,7 @@ export function FumeWatchExperience() {
     if (phase !== "app") return;
     setPhase("returning");
     setSelectedCityId(null);
+    setSelectedHotspotId(null);
     setViewMode("2d");
     await globeRef.current?.returnToOrbit();
     setPhase("orbit");
@@ -213,13 +279,23 @@ export function FumeWatchExperience() {
   const handleSelectCity = useCallback(
     (city: PakistanCity) => {
       setSelectedCityId(city.id);
+      setSelectedHotspotId(null);
       globeRef.current?.focusCity(city, drawerOpen);
+    },
+    [drawerOpen],
+  );
+
+  const handleSelectHotspot = useCallback(
+    (hotspot: ViirsHotspot) => {
+      setSelectedHotspotId(hotspot.id);
+      globeRef.current?.focusHotspot(hotspot, drawerOpen);
     },
     [drawerOpen],
   );
 
   const handleResetPakistan = useCallback(() => {
     setSelectedCityId(null);
+    setSelectedHotspotId(null);
     globeRef.current?.resetPakistan(drawerOpen);
   }, [drawerOpen]);
 
@@ -238,8 +314,30 @@ export function FumeWatchExperience() {
     [],
   );
 
-  const selectedCity = PAKISTAN_CITIES.find((c) => c.id === selectedCityId);
-  const formattedLng = `${Math.abs(orbitLng).toFixed(1)}°${orbitLng >= 0 ? "E" : "W"}`;
+  const allHotspots = useMemo(() => feedData?.hotspots ?? [], [feedData]);
+  const selectedCity = useMemo(
+    () => PAKISTAN_CITIES.find((c) => c.id === selectedCityId) ?? null,
+    [selectedCityId],
+  );
+
+  const scopedHotspots = useMemo(() => {
+    if (!selectedCity) return allHotspots;
+    return allHotspots.filter(
+      (h) =>
+        approxDistanceKm(h.lat, h.lng, selectedCity.lat, selectedCity.lng) <=
+        120,
+    );
+  }, [allHotspots, selectedCity]);
+
+  const topDetections = useMemo(
+    () => scopedHotspots.slice(0, 12),
+    [scopedHotspots],
+  );
+
+  const scopedPeakFrp = useMemo(() => {
+    if (!scopedHotspots.length) return 0;
+    return scopedHotspots.reduce((max, h) => (h.frp > max ? h.frp : max), 0);
+  }, [scopedHotspots]);
 
   return (
     <div ref={rootRef} className="min-h-screen bg-[#0b0b0a] text-[#f0ece5]">
@@ -257,7 +355,7 @@ export function FumeWatchExperience() {
       />
 
       <main>
-        {/* HERO — Firewatch obsidian & ember craft + spinning globe */}
+        {/* HERO — Firewatch obsidian & ember craft + live VIIRS spinning globe */}
         <section
           id="overview"
           className="fw-hero"
@@ -269,9 +367,11 @@ export function FumeWatchExperience() {
           <GlobeStage
             ref={globeRef}
             slotRef={slotRef}
+            hotspots={allHotspots}
             selectedCityId={selectedCityId}
+            selectedHotspotId={selectedHotspotId}
             onSelectCity={handleSelectCity}
-            onOrbitLngChange={setOrbitLng}
+            onSelectHotspot={handleSelectHotspot}
           />
 
           <div ref={backdropRef} className="fw-backdrop" aria-hidden="true">
@@ -301,7 +401,7 @@ export function FumeWatchExperience() {
               <div ref={copyRef} className="fw-copy">
                 <div className="fw-kicker" data-copy-part>
                   <span className="fw-kicker-slash" aria-hidden="true" />
-                  <span>Thermal Attribution</span>
+                  <span>VIIRS Thermal Attribution</span>
                   <span className="fw-kicker-index">/ PK</span>
                 </div>
 
@@ -322,8 +422,9 @@ export function FumeWatchExperience() {
                 </h1>
 
                 <p className="fw-description" data-copy-part>
-                  Satellite fire detections, boundary-layer wind transport, and
-                  ground AQI impact across Pakistan&mdash;ranked fire by fire.
+                  Live NASA FIRMS VIIRS detections, boundary-layer wind
+                  transport, and ground AQI impact across Pakistan&mdash;ranked
+                  fire by fire.
                 </p>
 
                 <div className="fw-actions" data-copy-part>
@@ -352,140 +453,194 @@ export function FumeWatchExperience() {
                 </div>
               </div>
 
-              <div ref={slotRef} className="fw-globe-slot">
-                {/* Live orbital coordinate telemetry plate */}
-                <div className="fw-telemetry-plate cut-corner-tr">
-                  <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#ff6a32]" />
-                  <div>
-                    <div className="text-[8px] tracking-[0.16em] text-[#8d877f] uppercase">
-                      ORBITAL TRACK
-                    </div>
-                    <div className="mt-0.5 text-[11px] tracking-[0.12em] text-[#f0ece5]">
-                      18.0&deg;N &middot; {formattedLng}
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <div ref={slotRef} className="fw-globe-slot" aria-hidden="true" />
             </div>
 
             <footer className="fw-hero-footer">
-              <span>NASA FIRMS &middot; NASA POWER &middot; OPENAQ</span>
+              <span>NASA FIRMS VIIRS &middot; NASA POWER &middot; OPENAQ</span>
               <span>SCROLL TO SCRUB SIGNAL CHAIN &darr;</span>
             </footer>
           </div>
 
-          {/* Left-docked matte obsidian sidebar in map mode */}
+          {/* Left-docked matte obsidian sidebar with live VIIRS hotspots */}
           <aside
             className="fw-drawer cut-corner-br"
             data-visible={showMapChrome && drawerOpen}
             aria-hidden={!(showMapChrome && drawerOpen)}
-            aria-label="Pakistan airshed attribution sidebar"
+            aria-label="Pakistan VIIRS hotspots sidebar"
           >
+            {/* Header + Time Window Controls */}
             <div className="flex items-center justify-between border-b border-[rgba(241,226,207,0.12)] bg-[#191715] px-4 py-3">
               <span className="font-mono text-[10px] font-semibold tracking-[0.16em] text-[#f0ece5] uppercase">
                 {selectedCity
-                  ? `${selectedCity.name} Airshed`
-                  : "Pakistan Airshed"}
+                  ? `${selectedCity.name} (120 KM)`
+                  : "Pakistan VIIRS"}
               </span>
-              <span className="cut-slant-badge bg-[#ff6a32]/15 px-2 py-0.5 font-mono text-[9px] tracking-[0.14em] text-[#ff7a45] uppercase">
-                Standby
+              <span
+                className={`cut-slant-badge px-2 py-0.5 font-mono text-[9px] font-semibold tracking-[0.14em] uppercase ${
+                  feedStatus === "ready"
+                    ? "bg-[#ff6a32] text-[#0b0b0a]"
+                    : feedStatus === "error"
+                      ? "bg-[#8c1d18] text-[#f0ece5]"
+                      : "bg-[#24211e] text-[#c9c0b5]"
+                }`}
+              >
+                {feedStatus === "ready"
+                  ? "VIIRS LIVE"
+                  : feedStatus === "error"
+                    ? "FEED ERR"
+                    : "SYNCING"}
               </span>
             </div>
 
-            <div className="grid grid-cols-2 divide-x divide-[rgba(241,226,207,0.1)] border-b border-[rgba(241,226,207,0.1)]">
-              <div className="px-4 py-3.5">
-                <div className="font-mono text-[9px] tracking-[0.14em] text-[#8d877f] uppercase">
-                  City AQI
-                </div>
-                <div className="mt-1 font-mono text-2xl font-medium tracking-tight text-[#f0ece5]">
-                  &mdash;
-                </div>
-              </div>
-              <div className="px-4 py-3.5">
-                <div className="font-mono text-[9px] tracking-[0.14em] text-[#8d877f] uppercase">
-                  Top Fire Share
-                </div>
-                <div className="mt-1 font-mono text-2xl font-medium tracking-tight text-[#f0ece5]">
-                  &mdash; %
-                </div>
-              </div>
-            </div>
-
-            <div className="border-b border-[rgba(241,226,207,0.1)] px-4 py-3">
-              <div className="flex items-center justify-between font-mono text-[9px] tracking-[0.12em] text-[#8d877f] uppercase">
-                <span>AQI Hazard Scale</span>
-                <span>Clean &rarr; Severe</span>
-              </div>
-              <div className="mt-2 grid grid-cols-5 gap-1" aria-hidden="true">
-                {AQI_BANDS.map((band) => (
-                  <span
-                    key={band.label}
-                    className="block h-1.5"
-                    style={{ backgroundColor: band.color }}
-                  />
+            {/* Day Window Switcher + Refresh */}
+            <div className="flex items-center justify-between border-b border-[rgba(241,226,207,0.1)] px-4 py-2">
+              <div className="flex items-center gap-1" role="group" aria-label="Detection window">
+                {DAY_WINDOWS.map((win) => (
+                  <button
+                    key={win.days}
+                    type="button"
+                    onClick={() => handleChangeDayRange(win.days)}
+                    className={`cursor-pointer px-2 py-1 font-mono text-[9px] tracking-[0.14em] uppercase transition-colors ${
+                      dayRange === win.days
+                        ? "bg-[#f0ece5] text-[#0b0b0a] font-semibold"
+                        : "text-[#8d877f] hover:text-[#f0ece5]"
+                    }`}
+                  >
+                    {win.label}
+                  </button>
                 ))}
               </div>
+
+              <button
+                type="button"
+                onClick={handleRefreshFeed}
+                disabled={feedStatus === "loading"}
+                className="cursor-pointer font-mono text-[9px] tracking-[0.14em] text-[#ff7a45] uppercase transition-colors hover:text-[#ffa078] disabled:opacity-40"
+              >
+                {feedStatus === "loading" ? "Loading…" : "Refresh ↻"}
+              </button>
             </div>
 
-            <div className="border-b border-[rgba(241,226,207,0.1)] px-4 py-3.5">
-              <h2 className="font-display text-[28px] leading-tight text-[#f0ece5]">
-                {selectedCity ? selectedCity.name : "Select an airshed"}
-              </h2>
-              <p className="mt-1 text-xs leading-relaxed text-[#9a9186]">
-                {selectedCity
-                  ? `${selectedCity.corridor}. Live FIRMS hotspots and upwind plumes will populate once telemetry connects.`
-                  : "Pick a monitored city below or click a point on the map to inspect its upwind burn corridor."}
-              </p>
-              {selectedCity && (
-                <button
-                  type="button"
-                  onClick={handleResetPakistan}
-                  className="mt-2.5 cursor-pointer font-mono text-[10px] tracking-[0.14em] text-[#ff7a45] uppercase underline decoration-[#ff6a32]/40 underline-offset-4 hover:text-[#ff9c70]"
-                >
-                  Reset to Pakistan
-                </button>
+            {/* Real Live VIIRS Metrics */}
+            <div className="grid grid-cols-2 divide-x divide-[rgba(241,226,207,0.1)] border-b border-[rgba(241,226,207,0.1)]">
+              <div className="px-4 py-3">
+                <div className="font-mono text-[9px] tracking-[0.14em] text-[#8d877f] uppercase">
+                  VIIRS Hotspots
+                </div>
+                <div className="mt-1 font-mono text-2xl font-medium tracking-tight text-[#f0ece5]">
+                  {feedStatus === "ready"
+                    ? scopedHotspots.length.toLocaleString()
+                    : "—"}
+                </div>
+              </div>
+              <div className="px-4 py-3">
+                <div className="font-mono text-[9px] tracking-[0.14em] text-[#8d877f] uppercase">
+                  Peak FRP
+                </div>
+                <div className="mt-1 font-mono text-2xl font-medium tracking-tight text-[#ff7a45]">
+                  {feedStatus === "ready" && scopedPeakFrp > 0
+                    ? `${scopedPeakFrp.toFixed(1)}`
+                    : "—"}
+                  <span className="ml-1 text-[11px] font-normal text-[#8d877f]">
+                    MW
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {feedError && (
+              <div className="border-b border-[#8c1d18] bg-[#2a1210] px-4 py-2.5 font-mono text-[10px] text-[#f4b3aa]">
+                {feedError}
+              </div>
+            )}
+
+            {/* Scrollable Body: Monitored Cities + Top Live VIIRS Detections */}
+            <div className="flex-1 overflow-y-auto px-4 py-3">
+              <div className="mb-1.5 flex items-center justify-between font-mono text-[9px] tracking-[0.14em] text-[#71695f] uppercase">
+                <span>Airshed Focus</span>
+                {selectedCity ? (
+                  <button
+                    type="button"
+                    onClick={handleResetPakistan}
+                    className="cursor-pointer text-[#ff7a45] underline decoration-[#ff6a32]/40 underline-offset-2"
+                  >
+                    All Pakistan
+                  </button>
+                ) : (
+                  <span>Nearby (120km)</span>
+                )}
+              </div>
+
+              <SidebarCityMenu
+                selectedCityId={selectedCityId}
+                cityCounts={feedData?.cityCounts}
+                onSelectCity={handleSelectCity}
+              />
+
+              {/* Top Live VIIRS Detections */}
+              <div className="mt-5 mb-2 flex items-center justify-between border-t border-[rgba(241,226,207,0.1)] pt-4 font-mono text-[9px] tracking-[0.14em] text-[#71695f] uppercase">
+                <span>Top VIIRS Detections</span>
+                <span>FRP</span>
+              </div>
+
+              {feedStatus === "loading" && !topDetections.length ? (
+                <p className="py-4 font-mono text-[10px] text-[#8d877f]">
+                  Fetching live VIIRS passes from NASA FIRMS…
+                </p>
+              ) : topDetections.length === 0 ? (
+                <p className="py-4 font-mono text-[10px] text-[#8d877f]">
+                  No nominal/high-confidence VIIRS detections in this window.
+                </p>
+              ) : (
+                <ul className="divide-y divide-[rgba(241,226,207,0.08)]">
+                  {topDetections.map((hotspot) => {
+                    const isSelected = hotspot.id === selectedHotspotId;
+                    return (
+                      <li key={hotspot.id}>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectHotspot(hotspot)}
+                          className={`flex w-full cursor-pointer items-center justify-between py-2.5 text-left transition-colors ${
+                            isSelected
+                              ? "text-[#ff7a45]"
+                              : "text-[#e6dfd5] hover:text-[#ff7a45]"
+                          }`}
+                        >
+                          <div className="min-w-0 pr-2">
+                            <div className="truncate font-mono text-[11px]">
+                              {hotspot.lat.toFixed(3)}&deg;N,{" "}
+                              {hotspot.lng.toFixed(3)}&deg;E
+                            </div>
+                            <div className="mt-0.5 truncate font-mono text-[9px] text-[#8d877f]">
+                              {hotspot.distanceKm} km {hotspot.nearestCityName}{" "}
+                              &middot; {hotspot.satellite} &middot;{" "}
+                              {hotspot.acqTime}
+                            </div>
+                          </div>
+                          <div className="shrink-0 text-right font-mono">
+                            <div className="text-[11px] font-semibold text-[#ff7a45]">
+                              {hotspot.frp.toFixed(1)} MW
+                            </div>
+                            <div className="text-[8px] tracking-wider text-[#71695f] uppercase">
+                              {hotspot.confidence}
+                            </div>
+                          </div>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
               )}
             </div>
 
-            <div className="flex-1 overflow-y-auto px-4 py-2.5">
-              <div className="mb-1.5 flex items-center justify-between font-mono text-[9px] tracking-[0.14em] text-[#71695f] uppercase">
-                <span>Monitored Cities</span>
-                <span>Coords</span>
-              </div>
-
-              <ul className="divide-y divide-[rgba(241,226,207,0.08)]">
-                {PAKISTAN_CITIES.map((city) => {
-                  const active = city.id === selectedCityId;
-                  return (
-                    <li key={city.id}>
-                      <button
-                        type="button"
-                        onClick={() => handleSelectCity(city)}
-                        className={`flex w-full cursor-pointer items-center justify-between py-2.5 text-left transition-colors ${
-                          active
-                            ? "font-semibold text-[#ff7a45]"
-                            : "text-[#d9d2c7] hover:text-[#ff7a45]"
-                        }`}
-                      >
-                        <span className="flex items-center gap-2.5 text-[13px]">
-                          <span className="font-mono text-[9px] text-[#71695f]">
-                            {city.code}
-                          </span>
-                          <span>{city.name}</span>
-                        </span>
-                        <span className="font-mono text-[10px] text-[#8d877f]">
-                          {city.lat.toFixed(2)}&deg;N {city.lng.toFixed(2)}&deg;E
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-
-            <div className="flex items-center justify-between border-t border-[rgba(241,226,207,0.1)] bg-[#191715] px-4 py-2.5 font-mono text-[9px] tracking-[0.14em] text-[#8d877f] uppercase">
-              <span>FIRMS &middot; POWER &middot; OPENAQ</span>
-              <span className="text-[#3fb68b]">Ready</span>
+            <div className="flex items-center justify-between border-t border-[rgba(241,226,207,0.1)] bg-[#191715] px-4 py-2.5 font-mono text-[9px] tracking-[0.12em] text-[#8d877f] uppercase">
+              <span>VIIRS 375M ONLY</span>
+              <span className="text-[#3fb68b]">
+                {feedData?.satellites?.length
+                  ? feedData.satellites.join(" · ")
+                  : "NASA FIRMS"}
+              </span>
             </div>
           </aside>
         </section>
@@ -494,7 +649,10 @@ export function FumeWatchExperience() {
         <AirshedPipelineSection />
 
         {/* SECTION 3: Persona-inspired Kinetic City Corridors Launcher */}
-        <CityCorridorsSection onLaunchCity={launchMap} />
+        <CityCorridorsSection
+          cityCounts={feedData?.cityCounts}
+          onLaunchCity={launchMap}
+        />
       </main>
 
       <SiteFooter />

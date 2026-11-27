@@ -45,8 +45,7 @@
 }
 
 .fw-hero[data-expanded="true"] .fw-backdrop,
-.fw-hero[data-expanded="true"] .fw-hero-footer,
-.fw-hero[data-expanded="true"] .fw-telemetry-plate {
+.fw-hero[data-expanded="true"] .fw-hero-footer {
   opacity: 0;
   pointer-events: none;
 }
@@ -271,19 +270,61 @@
   min-height: clamp(380px, 66svh, 680px);
 }
 
-/* Persona-inspired angular live orbital telemetry plate at corner of globe slot */
-.fw-telemetry-plate {
-  position: absolute;
-  right: 0;
-  bottom: 12px;
+/* Custom Mapbox hover popup for live VIIRS hotspots */
+.fw-hotspot-popup .mapboxgl-popup-content {
+  padding: 10px 12px;
+  border: 1px solid rgba(241, 226, 207, 0.2);
+  border-radius: 3px;
+  background: #121110;
+  color: #f0ece5;
+  font-family: var(--font-mono-code), monospace;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
+.fw-hotspot-popup .mapboxgl-popup-tip {
+  border-top-color: #121110;
+  border-bottom-color: #121110;
+}
+
+.fw-popup-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 14px;
-  padding: 10px 18px 10px 14px;
-  border-left: 2px solid #ff6a32;
-  background: rgba(18, 17, 16, 0.88);
-  font-family: var(--font-mono-code), monospace;
-  transition: opacity 500ms ease;
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  color: #9a9186;
+  text-transform: uppercase;
+}
+
+.fw-popup-conf {
+  color: #ff7a45;
+  font-weight: 600;
+}
+
+.fw-popup-frp {
+  margin-top: 4px;
+  font-size: 16px;
+  font-weight: 600;
+  color: #f0ece5;
+}
+
+.fw-popup-frp span {
+  font-size: 10px;
+  font-weight: 400;
+  color: #ff7a45;
+}
+
+.fw-popup-meta {
+  margin-top: 4px;
+  font-size: 9px;
+  color: #8d877f;
+}
+
+.fw-popup-city {
+  margin-top: 2px;
+  font-size: 10px;
+  color: #c9c0b5;
 }
 
 .fw-hero-footer {
@@ -336,10 +377,6 @@
 
   .fw-globe-slot {
     min-height: min(92vw, 420px);
-  }
-
-  .fw-telemetry-plate {
-    display: none;
   }
 
   .fw-hero[data-expanded="true"][data-drawer-open="true"]

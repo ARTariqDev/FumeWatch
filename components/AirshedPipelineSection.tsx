@@ -12,8 +12,8 @@ const CHAPTERS = [
     index: "01",
     tag: "DETECT",
     title: "Orbital infrared locks onto heat.",
-    copy: "VIIRS and MODIS thermal passes sweep the Indus Basin at 375m scale, separating active agricultural burns from ambient ground heat.",
-    source: "NASA FIRMS · THERMAL ANOMALIES",
+    copy: "VIIRS 375m thermal passes from NOAA-20 and Suomi-NPP sweep the Indus Basin, separating active open fires from ambient ground heat.",
+    source: "NASA FIRMS · VIIRS 375M",
   },
   {
     index: "02",
