@@ -28,7 +28,7 @@ export function Button({
   glowColor = "#ff6a32",
   onClick,
   disabled = false,
-  color = "#121514",
+  color = "#000000",
   textColor = "#ff6a32",
   rippleColor = "rgba(255, 106, 50, 0.3)",
 }: ButtonProps) {

@@ -1,36 +1,32 @@
 @import "tailwindcss";
 
 :root {
-  /* Smoked Basalt & Ember Palette — mid-dark olive-charcoal, matte, zero glassmorphism */
-  --bg: #1a1e1d;
-  --surface: #222726;
-  --surface-alt: #282e2c;
-  --border: #353d3a;
-  --border-strong: #49534f;
-  --ink: #ebece8;
-  --muted: #9aa39f;
-  --dim: #737c78;
-  --signal: #ff6a32;
-  --deep-fire: #c94619;
-  --amber: #e2a63c;
-  --haze: #7f939c;
-  --good-green: #3ca37a;
-  --hazard-maroon: #9e2a22;
+  --bg: #0b0b0a;
+  --surface: #121110;
+  --surface-raised: #191715;
+  --hairline: rgba(241, 226, 207, 0.13);
+  --hairline-strong: rgba(241, 226, 207, 0.24);
+  --ink: #f0ece5;
+  --muted: #9a9186;
+  --dim: #71695f;
+  --ember: #ff6a32;
+  --ember-bright: #ff8452;
+  --amber: #f2b544;
+  --crimson: #e04224;
+  --clean: #3fb68b;
   color-scheme: dark;
 }
 
 @theme inline {
   --color-bg: var(--bg);
   --color-surface: var(--surface);
-  --color-border: var(--border);
   --color-ink: var(--ink);
   --color-muted: var(--muted);
-  --color-signal: var(--signal);
+  --color-ember: var(--ember);
   --color-amber: var(--amber);
-  --color-haze: var(--haze);
-  --color-good-green: var(--good-green);
+  --color-clean: var(--clean);
 
-  --font-display: var(--font-display), Georgia, serif;
+  --font-display: var(--font-display), "Iowan Old Style", Georgia, serif;
   --font-sans: var(--font-sans-body), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-mono-code), ui-monospace, SFMono-Regular, monospace;
 }
@@ -40,7 +36,7 @@ body {
   background-color: var(--bg);
   color: var(--ink);
   margin: 0;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 html.map-locked {
@@ -48,33 +44,21 @@ html.map-locked {
 }
 
 ::selection {
-  color: #121514;
-  background: #ff6a32;
+  color: #140c08;
+  background: #ff9860;
 }
 
-/* Thin architectural hazard-tape accent stripe */
-.hazard-tape {
-  height: 3px;
-  width: 100%;
-  background-image: repeating-linear-gradient(
-    -45deg,
-    #ff6a32 0px,
-    #ff6a32 8px,
-    #141716 8px,
-    #141716 16px
-  );
+/* Persona-inspired angular structural cuts (restrained, crisp, zero neon slop) */
+.cut-corner-tr {
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
 }
 
-.hazard-tape-subtle {
-  height: 3px;
-  width: 72px;
-  background-image: repeating-linear-gradient(
-    -45deg,
-    #ff6a32 0px,
-    #ff6a32 6px,
-    #141716 6px,
-    #141716 12px
-  );
+.cut-corner-br {
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%);
+}
+
+.cut-slant-badge {
+  clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%);
 }
 
 @keyframes button-ripple {
@@ -92,9 +76,9 @@ html.map-locked {
   animation: button-ripple 550ms cubic-bezier(0.2, 0.7, 0.2, 1) forwards;
 }
 
-/* Mapbox attribution tuned to Smoked Basalt */
+/* Mapbox attribution tuned to warm obsidian */
 .mapboxgl-ctrl-bottom-left .mapboxgl-ctrl-logo {
-  opacity: 0.45;
+  opacity: 0.42;
   transition: opacity 200ms ease;
 }
 
@@ -103,20 +87,18 @@ html.map-locked {
 }
 
 .mapboxgl-ctrl-attrib {
-  background: rgba(26, 30, 29, 0.88) !important;
-  color: #9aa39f !important;
+  background: rgba(11, 11, 10, 0.76) !important;
+  color: #8f877d !important;
   font-family: var(--font-mono-code), monospace !important;
   font-size: 10px !important;
-  border-top: 1px solid #353d3a;
-  border-left: 1px solid #353d3a;
 }
 
 .mapboxgl-ctrl-attrib a {
-  color: #ebece8 !important;
+  color: #b5aca0 !important;
 }
 
 .mapboxgl-ctrl-attrib-button {
-  background-color: #222726 !important;
+  background-color: #141311 !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

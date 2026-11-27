@@ -12,8 +12,10 @@ import type mapboxgl from "mapbox-gl";
 
 export interface PakistanCity {
   id: string;
+  code: string;
   name: string;
   province: string;
+  corridor: string;
   lng: number;
   lat: number;
   zoom: number;
@@ -22,48 +24,60 @@ export interface PakistanCity {
 export const PAKISTAN_CITIES: PakistanCity[] = [
   {
     id: "lahore",
+    code: "01",
     name: "Lahore",
     province: "Punjab",
+    corridor: "Ravi Plain · Sheikhupura Upwind",
     lng: 74.3587,
     lat: 31.5204,
     zoom: 9.1,
   },
   {
     id: "islamabad",
+    code: "02",
     name: "Islamabad",
     province: "ICT",
+    corridor: "Potohar Foothills · Margalla Belt",
     lng: 73.0479,
     lat: 33.6844,
     zoom: 9.3,
   },
   {
     id: "faisalabad",
+    code: "03",
     name: "Faisalabad",
     province: "Punjab",
+    corridor: "Rechna Doab · Central Agricultural Belt",
     lng: 73.135,
     lat: 31.4504,
     zoom: 9.1,
   },
   {
     id: "multan",
+    code: "04",
     name: "Multan",
     province: "Punjab",
+    corridor: "Lower Chenab · Southern Punjab Basin",
     lng: 71.5249,
     lat: 30.1575,
     zoom: 9.1,
   },
   {
     id: "peshawar",
+    code: "05",
     name: "Peshawar",
     province: "KP",
+    corridor: "Peshawar Valley · Khyber Airshed",
     lng: 71.5249,
     lat: 34.0151,
     zoom: 9.3,
   },
   {
     id: "karachi",
+    code: "06",
     name: "Karachi",
     province: "Sindh",
+    corridor: "Indus Delta · Arabian Sea Breeze",
     lng: 67.0011,
     lat: 24.8607,
     zoom: 9.1,
@@ -73,7 +87,10 @@ export const PAKISTAN_CITIES: PakistanCity[] = [
 export type MapViewMode = "2d" | "3d";
 
 export interface GlobeStageHandle {
-  flyToPakistan: (drawerOpen: boolean) => Promise<boolean>;
+  flyToPakistan: (
+    drawerOpen: boolean,
+    initialCity?: PakistanCity | null,
+  ) => Promise<boolean>;
   returnToOrbit: () => Promise<boolean>;
   focusCity: (city: PakistanCity, drawerOpen: boolean) => void;
   resetPakistan: (drawerOpen: boolean) => void;
@@ -84,13 +101,14 @@ interface GlobeStageProps {
   slotRef: React.RefObject<HTMLDivElement | null>;
   selectedCityId: string | null;
   onSelectCity: (city: PakistanCity) => void;
+  onOrbitLngChange?: (lng: number) => void;
 }
 
 const TILE_SIZE = 512;
 const RENDERED_GLOBE_RATIO = 1.14;
-const START_LNG = 68;
-const ORBIT_LAT = 23;
-const SPIN_DEGREES_PER_MS = 0.0052;
+const START_LNG = 66;
+const ORBIT_LAT = 18;
+const SPIN_DEGREES_PER_MS = 0.005;
 
 const PAKISTAN_CENTER: [number, number] = [69.3451, 30.3753];
 const PAKISTAN_BOUNDS: [[number, number], [number, number]] = [
@@ -98,12 +116,12 @@ const PAKISTAN_BOUNDS: [[number, number], [number, number]] = [
   [77.84, 37.09],
 ];
 
-// Smoked Basalt atmospheric horizon seamlessly blending into #1A1E1D
-const BASALT_FOG = {
-  color: "#242A28",
-  "high-color": "#4E2B1D",
-  "horizon-blend": 0.065,
-  "space-color": "#1A1E1D",
+// Firewatch-signature warm obsidian & glowing ember atmospheric horizon
+const EMBER_FOG = {
+  color: "rgb(22, 13, 10)",
+  "high-color": "rgb(138, 44, 18)",
+  "horizon-blend": 0.055,
+  "space-color": "rgb(11, 11, 10)",
   "star-intensity": 0,
 };
 
@@ -179,7 +197,7 @@ function computeOrbitLayout(shell: HTMLElement, slot: HTMLElement | null) {
       padR: 0,
       padT: 0,
       padB: 0,
-      zoom: width < 768 ? 1.3 : 1.9,
+      zoom: width < 768 ? 1.3 : 1.95,
     };
   }
 
@@ -190,7 +208,7 @@ function computeOrbitLayout(shell: HTMLElement, slot: HTMLElement | null) {
       padR: 0,
       padT: 0,
       padB: 0,
-      zoom: width < 768 ? 1.3 : 1.9,
+      zoom: width < 768 ? 1.3 : 1.95,
     };
   }
 
@@ -210,7 +228,7 @@ function computeOrbitLayout(shell: HTMLElement, slot: HTMLElement | null) {
     height,
   );
 
-  const diameter = Math.min(slotRect.width, slotRect.height) * 0.9;
+  const diameter = Math.min(slotRect.width, slotRect.height) * 0.96;
   const rawZoom = Math.log2(
     (Math.max(200, diameter) * Math.PI) / (TILE_SIZE * RENDERED_GLOBE_RATIO),
   );
@@ -220,7 +238,7 @@ function computeOrbitLayout(shell: HTMLElement, slot: HTMLElement | null) {
     padR: clamped.right,
     padT: clamped.top,
     padB: clamped.bottom,
-    zoom: clamp(rawZoom, 0.95, 2.55),
+    zoom: clamp(rawZoom, 0.95, 2.65),
   };
 }
 
@@ -249,44 +267,6 @@ function setMapInteractive(
   }
 }
 
-/**
- * Tunes Mapbox dark-v11 into our Smoked Basalt olive-charcoal palette so
- * the map never looks pitch black and fire signals stand out unmistakably.
- */
-function applyBasaltBasemap(map: mapboxgl.Map) {
-  const style = map.getStyle();
-  if (!style?.layers) return;
-
-  for (const layer of style.layers) {
-    const id = layer.id.toLowerCase();
-    try {
-      if (layer.type === "background") {
-        map.setPaintProperty(layer.id, "background-color", "#262C2A");
-      } else if (layer.type === "fill") {
-        if (id === "water" || id.startsWith("water-")) {
-          map.setPaintProperty(layer.id, "fill-color", "#151918");
-        } else if (
-          id.includes("landuse") ||
-          id.includes("park") ||
-          id.includes("landcover")
-        ) {
-          map.setPaintProperty(layer.id, "fill-color", "#2B322F");
-        }
-      } else if (layer.type === "line") {
-        if (id.includes("admin-0-boundary")) {
-          map.setPaintProperty(layer.id, "line-color", "#56615D");
-        } else if (id.includes("admin-1-boundary")) {
-          map.setPaintProperty(layer.id, "line-color", "#3A4340");
-        } else if (id.includes("road")) {
-          map.setPaintProperty(layer.id, "line-color", "#3A423F");
-        }
-      }
-    } catch {
-      // Ignore individual layer properties not supported
-    }
-  }
-}
-
 function buildCitiesGeoJson() {
   return {
     type: "FeatureCollection" as const,
@@ -307,7 +287,10 @@ function buildCitiesGeoJson() {
 }
 
 export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
-  function GlobeStage({ slotRef, selectedCityId, onSelectCity }, ref) {
+  function GlobeStage(
+    { slotRef, selectedCityId, onSelectCity, onOrbitLngChange },
+    ref,
+  ) {
     const shellRef = useRef<HTMLDivElement | null>(null);
     const canvasHostRef = useRef<HTMLDivElement | null>(null);
     const mapRef = useRef<mapboxgl.Map | null>(null);
@@ -322,7 +305,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
     const cameraRef = useRef<CameraState>({
       lng: START_LNG,
       lat: ORBIT_LAT,
-      zoom: 1.6,
+      zoom: 1.65,
       pitch: 0,
       bearing: 0,
       padL: 0,
@@ -331,6 +314,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       padB: 0,
     });
     const onSelectCityRef = useRef(onSelectCity);
+    const onOrbitLngChangeRef = useRef(onOrbitLngChange);
 
     const token = process.env.NEXT_PUBLIC_MAPBOX_TOKEN?.trim() || "";
     const [failed, setFailed] = useState(false);
@@ -338,6 +322,10 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
     useEffect(() => {
       onSelectCityRef.current = onSelectCity;
     }, [onSelectCity]);
+
+    useEffect(() => {
+      onOrbitLngChangeRef.current = onOrbitLngChange;
+    }, [onOrbitLngChange]);
 
     const applyCamera = () => {
       const map = mapRef.current;
@@ -381,7 +369,6 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       };
     };
 
-    // Reserve left-side padding for the left-docked sidebar on desktop
     const getAppPadding = (drawerOpen: boolean) => {
       const shell = shellRef.current;
       const width = shell?.clientWidth ?? window.innerWidth;
@@ -391,7 +378,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       return safePadding(
         isDesktop
           ? {
-              top: 96,
+              top: 92,
               bottom: 52,
               left: drawerOpen ? 376 : 56,
               right: 56,
@@ -423,11 +410,13 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       let cancelled = false;
       let visible = true;
       let pendingMs = 0;
+      let telemetryThrottle = 0;
       let mapInstance: mapboxgl.Map | null = null;
       let initObserver: ResizeObserver | null = null;
       let layoutObserver: ResizeObserver | null = null;
       let visObserver: IntersectionObserver | null = null;
       let spinTicker: ((time: number, delta: number) => void) | null = null;
+      let pulseTween: gsap.core.Tween | null = null;
 
       const handleRelayout = () => {
         const map = mapRef.current;
@@ -463,8 +452,8 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
               accessToken: token,
               style: "mapbox://styles/mapbox/dark-v11",
               projection: "globe",
-              center: [START_LNG + 32, ORBIT_LAT],
-              zoom: initialLayout.zoom,
+              center: [START_LNG + 110, ORBIT_LAT],
+              zoom: Math.max(0.75, initialLayout.zoom - 0.9),
               minZoom: 0.5,
               maxZoom: 15,
               maxPitch: 70,
@@ -479,16 +468,14 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
 
             map.on("style.load", () => {
               if (cancelled) return;
-              map.setFog(BASALT_FOG);
-              applyBasaltBasemap(map);
+              map.setFog(EMBER_FOG);
               shell.classList.add("is-ready");
             });
 
             map.on("load", () => {
               if (cancelled) return;
               map.resize();
-              map.setFog(BASALT_FOG);
-              applyBasaltBasemap(map);
+              map.setFog(EMBER_FOG);
 
               if (!map.getSource("pakistan-cities")) {
                 map.addSource("pakistan-cities", {
@@ -497,9 +484,9 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                 });
               }
 
-              if (!map.getLayer("pakistan-cities-haze")) {
+              if (!map.getLayer("pakistan-cities-glow")) {
                 map.addLayer({
-                  id: "pakistan-cities-haze",
+                  id: "pakistan-cities-glow",
                   type: "circle",
                   source: "pakistan-cities",
                   paint: {
@@ -508,15 +495,15 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                       ["linear"],
                       ["zoom"],
                       1,
-                      9,
+                      12,
                       5,
-                      15,
+                      18,
                       10,
-                      22,
+                      24,
                     ],
-                    "circle-color": "#7F939C",
-                    "circle-opacity": 0.24,
-                    "circle-blur": 0.65,
+                    "circle-color": "#ff6a32",
+                    "circle-opacity": 0.28,
+                    "circle-blur": 0.78,
                   },
                 });
               }
@@ -534,12 +521,12 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                       1,
                       3.2,
                       5,
-                      5,
+                      4.8,
                       10,
-                      6.5,
+                      6.2,
                     ],
-                    "circle-color": "#FF6A32",
-                    "circle-stroke-color": "#161918",
+                    "circle-color": "#ff7a45",
+                    "circle-stroke-color": "#0b0b0a",
                     "circle-stroke-width": 1.3,
                   },
                 });
@@ -555,15 +542,41 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                     "text-field": ["upcase", ["get", "name"]],
                     "text-font": ["DIN Pro Medium", "Arial Unicode MS Regular"],
                     "text-size": 10,
-                    "text-letter-spacing": 0.14,
+                    "text-letter-spacing": 0.16,
                     "text-offset": [0, 1.35],
                     "text-anchor": "top",
                     "text-allow-overlap": false,
                   },
                   paint: {
-                    "text-color": "#EBECE8",
-                    "text-halo-color": "#1A1E1D",
+                    "text-color": "#f0ece5",
+                    "text-halo-color": "#0b0b0a",
                     "text-halo-width": 1.6,
+                  },
+                });
+              }
+
+              // Subtle GSAP ember pulse on GPU circle layer
+              if (!prefersReducedMotion()) {
+                const pulse = { opacity: 0.22 };
+                pulseTween = gsap.to(pulse, {
+                  opacity: 0.45,
+                  duration: 1.9,
+                  repeat: -1,
+                  yoyo: true,
+                  ease: "sine.inOut",
+                  onUpdate: () => {
+                    if (
+                      visible &&
+                      !document.hidden &&
+                      map.isStyleLoaded() &&
+                      map.getLayer("pakistan-cities-glow")
+                    ) {
+                      map.setPaintProperty(
+                        "pakistan-cities-glow",
+                        "circle-opacity",
+                        pulse.opacity,
+                      );
+                    }
                   },
                 });
               }
@@ -593,9 +606,9 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
               const layout = computeOrbitLayout(shell, slotRef.current);
               cameraRef.current = {
                 ...layout,
-                lng: START_LNG + 36,
+                lng: START_LNG + 115,
                 lat: ORBIT_LAT,
-                zoom: Math.max(0.85, layout.zoom - 0.55),
+                zoom: Math.max(0.75, layout.zoom - 1.15),
                 pitch: 0,
                 bearing: 0,
               };
@@ -607,8 +620,8 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
               gsap.to(cameraRef.current, {
                 lng: START_LNG,
                 zoom: layout.zoom,
-                duration: prefersReducedMotion() ? 0.01 : 2.1,
-                ease: "power3.out",
+                duration: prefersReducedMotion() ? 0.01 : 3.0,
+                ease: "power4.out",
                 onUpdate: applyCamera,
                 onComplete: () => {
                   if (modeRef.current === "intro") {
@@ -635,6 +648,12 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                     cameraRef.current.lng += 360;
                   }
                   applyCamera();
+
+                  telemetryThrottle += stepMs;
+                  if (telemetryThrottle > 160) {
+                    telemetryThrottle = 0;
+                    onOrbitLngChangeRef.current?.(cameraRef.current.lng);
+                  }
                 };
                 gsap.ticker.add(spinTicker);
               }
@@ -688,6 +707,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
         layoutObserver?.disconnect();
         visObserver?.disconnect();
         window.removeEventListener("resize", handleRelayout);
+        pulseTween?.kill();
         if (spinTicker) {
           gsap.ticker.remove(spinTicker);
         }
@@ -709,27 +729,27 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       map.setPaintProperty("pakistan-cities-dot", "circle-color", [
         "case",
         ["==", ["get", "id"], selectedCityId ?? ""],
-        "#EBECE8",
-        "#FF6A32",
+        "#f0ece5",
+        "#ff7a45",
       ]);
       map.setPaintProperty("pakistan-cities-dot", "circle-stroke-color", [
         "case",
         ["==", ["get", "id"], selectedCityId ?? ""],
-        "#FF6A32",
-        "#161918",
+        "#ff6a32",
+        "#0b0b0a",
       ]);
       map.setPaintProperty("pakistan-cities-dot", "circle-radius", [
         "case",
         ["==", ["get", "id"], selectedCityId ?? ""],
         7.5,
-        ["interpolate", ["linear"], ["zoom"], 1, 3.2, 5, 5, 10, 6.5],
+        ["interpolate", ["linear"], ["zoom"], 1, 3.2, 5, 4.8, 10, 6.2],
       ]);
     }, [selectedCityId]);
 
     useImperativeHandle(
       ref,
       () => ({
-        async flyToPakistan(drawerOpen: boolean) {
+        async flyToPakistan(drawerOpen: boolean, initialCity?: PakistanCity | null) {
           const ok = await readyPromiseRef.current?.promise;
           const map = mapRef.current;
           const shell = shellRef.current;
@@ -772,15 +792,25 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
           }
 
           const appPad = getAppPadding(drawerOpen);
-          const framed = map.cameraForBounds(PAKISTAN_BOUNDS, {
-            padding: appPad,
-            maxZoom: 6.1,
-          });
-          const [targetLng, targetLat] = extractLngLat(
-            framed?.center,
-            PAKISTAN_CENTER,
-          );
-          const targetZoom = clamp(framed?.zoom ?? 5.1, 4.2, 6.1);
+          let targetLng = PAKISTAN_CENTER[0];
+          let targetLat = PAKISTAN_CENTER[1];
+          let targetZoom = 5.1;
+
+          if (initialCity) {
+            targetLng = initialCity.lng;
+            targetLat = initialCity.lat;
+            targetZoom = initialCity.zoom;
+          } else {
+            const framed = map.cameraForBounds(PAKISTAN_BOUNDS, {
+              padding: appPad,
+              maxZoom: 6.1,
+            });
+            [targetLng, targetLat] = extractLngLat(
+              framed?.center,
+              PAKISTAN_CENTER,
+            );
+            targetZoom = clamp(framed?.zoom ?? 5.1, 4.2, 6.1);
+          }
 
           await new Promise<void>((resolve) => {
             gsap.to(cameraRef.current, {
@@ -789,11 +819,11 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
               zoom: targetZoom,
               pitch: 0,
               bearing: 0,
-              padL: 0,
-              padR: 0,
-              padT: 0,
-              padB: 0,
-              duration: prefersReducedMotion() ? 0.01 : 2.0,
+              padL: initialCity ? appPad.left : 0,
+              padR: initialCity ? appPad.right : 0,
+              padT: initialCity ? appPad.top : 0,
+              padB: initialCity ? appPad.bottom : 0,
+              duration: prefersReducedMotion() ? 0.01 : 2.1,
               ease: "power3.inOut",
               onUpdate: applyCamera,
               onComplete: resolve,

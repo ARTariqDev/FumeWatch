@@ -4,33 +4,54 @@
   min-height: 100svh;
   padding-top: 64px;
   overflow: hidden;
-  background: #1a1e1d;
+  background: #0b0b0a;
 }
 
-/* Soft Smoked Basalt left scrim so headline stays crisp while right globe stays clear */
-.fw-paper-scrim {
+/* Subtle topographic contour backdrop inspired by Firewatch, kept calm */
+.fw-backdrop {
   position: absolute;
   inset: 0;
   z-index: 1;
+  overflow: hidden;
   pointer-events: none;
+  transition: opacity 750ms ease;
+}
+
+.fw-contours {
+  position: absolute;
+  inset: 10% -4% 0 -4%;
+  width: 108%;
+  height: 90%;
+  color: rgba(231, 94, 52, 0.17);
+  will-change: transform;
+}
+
+.fw-contours path {
+  stroke-width: 0.75;
+  vector-effect: non-scaling-stroke;
+}
+
+.fw-vignette {
+  position: absolute;
+  inset: 0;
   background:
     linear-gradient(
       90deg,
-      #1a1e1d 0%,
-      rgba(26, 30, 29, 0.9) 34%,
-      rgba(26, 30, 29, 0.32) 52%,
-      transparent 66%
+      rgba(11, 11, 10, 0.92) 0%,
+      rgba(11, 11, 10, 0.45) 38%,
+      transparent 62%
     ),
-    linear-gradient(0deg, #1a1e1d 0%, transparent 12%);
-  transition: opacity 650ms ease;
+    linear-gradient(0deg, #0b0b0a 0%, transparent 15%);
 }
 
-.fw-hero[data-expanded="true"] .fw-paper-scrim,
-.fw-hero[data-expanded="true"] .fw-hero-footer {
+.fw-hero[data-expanded="true"] .fw-backdrop,
+.fw-hero[data-expanded="true"] .fw-hero-footer,
+.fw-hero[data-expanded="true"] .fw-telemetry-plate {
   opacity: 0;
+  pointer-events: none;
 }
 
-/* Dedicated outer shell — Mapbox never attaches .mapboxgl-map here, preventing height collapse */
+/* Dedicated outer positioning shell — Mapbox never touches this node, so height never collapses */
 .fw-hero .fw-globe-shell {
   position: absolute;
   inset: 0;
@@ -40,7 +61,7 @@
   overflow: hidden;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 650ms ease;
+  transition: opacity 700ms ease;
 }
 
 .fw-hero .fw-globe-shell.is-ready {
@@ -53,7 +74,7 @@
   right: 0;
   bottom: 0;
   left: 0;
-  z-index: 20;
+  z-index: 25;
   width: auto;
   height: auto;
   pointer-events: auto;
@@ -70,10 +91,9 @@
 
 .fw-globe-shell .mapboxgl-ctrl-bottom-left,
 .fw-globe-shell .mapboxgl-ctrl-bottom-right {
-  bottom: 12px;
+  bottom: 14px;
 }
 
-/* Shift Mapbox logo cleanly right of the left-docked sidebar when open */
 .fw-hero[data-expanded="true"][data-drawer-open="true"]
   .fw-globe-shell
   .mapboxgl-ctrl-bottom-left {
@@ -87,15 +107,21 @@
   height: 100%;
   align-items: center;
   justify-content: center;
-  background: #1a1e1d;
+  background: #0b0b0a;
 }
 
 .fw-globe-fallback-orb {
-  width: min(48vw, 420px);
-  height: min(48vw, 420px);
+  width: min(50vw, 440px);
+  height: min(50vw, 440px);
   border-radius: 50%;
-  border: 1px solid #353d3a;
-  background: radial-gradient(circle at 38% 36%, #2b322f 0%, #1d2220 58%, #151918 100%);
+  border: 1px solid rgba(255, 106, 50, 0.24);
+  background: radial-gradient(
+    circle at 38% 36%,
+    #1c1816 0%,
+    #121110 56%,
+    #0b0b0a 100%
+  );
+  box-shadow: 0 0 80px rgba(138, 44, 18, 0.24);
 }
 
 .fw-globe-fallback-note {
@@ -105,19 +131,19 @@
   font-family: var(--font-mono-code), monospace;
   font-size: 10px;
   letter-spacing: 0.14em;
-  color: #9aa39f;
+  color: #8d877f;
 }
 
-/* Main hero container aligned with 1280px navbar */
+/* Main hero frame */
 .fw-frame {
   position: relative;
   z-index: 3;
   display: flex;
   width: 100%;
-  max-width: 1280px;
+  max-width: 1380px;
   min-height: calc(100svh - 64px);
   margin: 0 auto;
-  padding: 0 40px;
+  padding: 0 48px;
   flex-direction: column;
   pointer-events: none;
 }
@@ -131,70 +157,81 @@
 .fw-main-grid {
   display: grid;
   flex: 1;
-  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.06fr);
   align-items: center;
-  gap: clamp(28px, 5vw, 72px);
-  padding: clamp(28px, 5vh, 56px) 0;
+  gap: clamp(28px, 5vw, 84px);
+  padding: clamp(28px, 4.5vh, 56px) 0;
 }
 
 .fw-copy {
   position: relative;
-  max-width: 510px;
+  max-width: 540px;
 }
 
 .fw-kicker {
   display: inline-flex;
   align-items: center;
   gap: 12px;
-  margin-bottom: clamp(16px, 2.8vh, 26px);
+  margin-bottom: clamp(18px, 3vh, 32px);
   font-family: var(--font-mono-code), monospace;
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.14em;
+  font-size: 10px;
+  letter-spacing: 0.18em;
   text-transform: uppercase;
-  color: #9aa39f;
+  color: #c9c0b5;
 }
 
-.fw-kicker-rule {
+.fw-kicker-slash {
   display: inline-block;
-  width: 22px;
+  width: 24px;
   height: 2px;
   background: #ff6a32;
+  transform: skewX(-24deg);
+}
+
+.fw-kicker-index {
+  color: #71695f;
 }
 
 .fw-title {
-  margin: 0 0 22px;
-  color: #ebece8;
-  font-family: var(--font-display), Georgia, serif;
-  font-size: clamp(44px, min(5.1vw, 8.8vh), 72px);
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  line-height: 1.02;
+  margin: 0 0 22px -3px;
+  color: #f1ede6;
+  font-family: var(--font-display), "Iowan Old Style", Georgia, serif;
+  font-size: clamp(56px, min(6.4vw, 11vh), 98px);
+  font-weight: 400;
+  letter-spacing: -0.032em;
+  line-height: 0.93;
 }
 
 .fw-title-line {
   display: block;
   overflow: hidden;
-  padding-bottom: 0.08em;
+  padding: 0 0.12em 0.08em 0;
+  perspective: 720px;
 }
 
 .fw-title-line > span {
   display: inline-block;
+  transform-origin: 0 100%;
   will-change: transform;
 }
 
 .fw-title-italic {
+  color: #e6ddd1;
   font-style: italic;
-  font-weight: 600;
-  color: #ff6a32;
+}
+
+.fw-title-signal {
+  color: #ff7745;
+  font-style: italic;
+  text-shadow: 0 0 36px rgba(232, 73, 35, 0.16);
 }
 
 .fw-description {
-  max-width: 420px;
+  max-width: 440px;
   margin: 0;
-  color: #9aa39f;
-  font-size: 16px;
-  line-height: 1.65;
+  color: #a9a198;
+  font-size: 15px;
+  line-height: 1.76;
 }
 
 .fw-actions {
@@ -203,6 +240,7 @@
   align-items: center;
   gap: 26px;
   margin-top: 30px;
+  padding: 6px 0;
 }
 
 .fw-secondary-link {
@@ -210,13 +248,12 @@
   align-items: center;
   gap: 7px;
   padding: 5px 0;
-  border-bottom: 1px solid #49534f;
+  border-bottom: 1px solid rgba(241, 226, 207, 0.2);
   font-family: var(--font-mono-code), monospace;
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.12em;
+  font-size: 10px;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: #ebece8;
+  color: #d3cbc0;
   text-decoration: none;
   transition:
     color 180ms ease,
@@ -224,31 +261,46 @@
 }
 
 .fw-secondary-link:hover {
-  color: #ff6a32;
+  color: #ff8a5b;
   border-color: #ff6a32;
 }
 
 .fw-globe-slot {
   position: relative;
   width: 100%;
-  min-height: clamp(360px, 64svh, 640px);
+  min-height: clamp(380px, 66svh, 680px);
+}
+
+/* Persona-inspired angular live orbital telemetry plate at corner of globe slot */
+.fw-telemetry-plate {
+  position: absolute;
+  right: 0;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 18px 10px 14px;
+  border-left: 2px solid #ff6a32;
+  background: rgba(18, 17, 16, 0.88);
+  font-family: var(--font-mono-code), monospace;
+  transition: opacity 500ms ease;
 }
 
 .fw-hero-footer {
   display: flex;
-  min-height: 46px;
+  min-height: 48px;
   align-items: center;
   justify-content: space-between;
-  border-top: 1px solid #353d3a;
+  border-top: 1px solid rgba(241, 226, 207, 0.12);
   font-family: var(--font-mono-code), monospace;
-  font-size: 10px;
-  letter-spacing: 0.12em;
+  font-size: 9px;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: #737c78;
-  transition: opacity 450ms ease;
+  color: #756d63;
+  transition: opacity 500ms ease;
 }
 
-/* Left-docked matte sidebar in map mode (zero drop shadows, sharp 1px hairlines) */
+/* Left-docked matte obsidian sidebar with Persona diagonal corner notch */
 .fw-drawer {
   position: fixed;
   top: 80px;
@@ -258,9 +310,8 @@
   display: flex;
   width: 328px;
   flex-direction: column;
-  border: 1px solid #353d3a;
-  border-radius: 3px;
-  background: #222726;
+  border: 1px solid rgba(241, 226, 207, 0.14);
+  background: #121110;
   transition:
     opacity 300ms ease,
     transform 300ms ease;
@@ -268,7 +319,7 @@
 
 .fw-drawer[data-visible="false"] {
   opacity: 0;
-  transform: translateX(-16px);
+  transform: translateX(-18px);
   pointer-events: none;
 }
 
@@ -279,21 +330,16 @@
 
   .fw-main-grid {
     grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
-    padding: 32px 0 16px;
-  }
-
-  .fw-paper-scrim {
-    background: linear-gradient(
-      180deg,
-      #1a1e1d 0%,
-      rgba(26, 30, 29, 0.88) 46%,
-      transparent 72%
-    );
+    gap: 20px;
+    padding: 36px 0 18px;
   }
 
   .fw-globe-slot {
-    min-height: min(88vw, 400px);
+    min-height: min(92vw, 420px);
+  }
+
+  .fw-telemetry-plate {
+    display: none;
   }
 
   .fw-hero[data-expanded="true"][data-drawer-open="true"]
@@ -312,19 +358,19 @@
   }
 
   .fw-drawer[data-visible="false"] {
-    transform: translateY(16px);
+    transform: translateY(18px);
   }
 }
 
 @media (max-width: 600px) {
   .fw-title {
-    font-size: clamp(38px, 11vw, 52px);
+    font-size: clamp(46px, 14vw, 68px);
   }
 
   .fw-actions {
     flex-direction: column;
     align-items: flex-start;
-    gap: 16px;
+    gap: 18px;
   }
 
   .fw-hero-footer > span:last-child {

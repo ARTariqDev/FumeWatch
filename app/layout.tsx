@@ -1,24 +1,24 @@
 import type { Metadata } from "next";
 import { preconnect } from "react-dom";
-import { Fraunces, Geist, JetBrains_Mono } from "next/font/google";
+import { Geist, Geist_Mono, Instrument_Serif } from "next/font/google";
 import "./globals.css";
 
-const fraunces = Fraunces({
+const instrumentSerif = Instrument_Serif({
   variable: "--font-display",
   subsets: ["latin"],
-  weight: ["600", "700", "800"],
+  weight: "400",
   style: ["normal", "italic"],
   display: "swap",
 });
 
-const geist = Geist({
+const geistSans = Geist({
   variable: "--font-sans-body",
   subsets: ["latin"],
-  weight: ["400", "500", "600"],
+  weight: ["400", "500", "600", "700"],
   display: "swap",
 });
 
-const jetbrainsMono = JetBrains_Mono({
+const geistMono = Geist_Mono({
   variable: "--font-mono-code",
   subsets: ["latin"],
   weight: ["400", "500", "600"],
@@ -28,7 +28,7 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "FumeWatch — Fire & Smog Attribution Across Pakistan",
   description:
-    "Satellite fire detections paired with wind transport and ground air quality readings—ranked fire by fire across Pakistan.",
+    "Satellite fire detections, wind-driven smoke transport, and ground AQI impact across Pakistan—ranked fire by fire.",
 };
 
 export default function RootLayout({
@@ -41,13 +41,13 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${fraunces.variable} ${geist.variable} ${jetbrainsMono.variable} h-full scroll-smooth antialiased`}
+      className={`${instrumentSerif.variable} ${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <head>
         {/* eslint-disable-next-line @next/next/no-css-tags */}
         <link rel="stylesheet" href="/mapbox-gl.css" />
       </head>
-      <body className="min-h-full bg-[#1A1E1D] text-[#EBECE8] font-sans">
+      <body className="min-h-full bg-[#0b0b0a] text-[#f0ece5] font-sans">
         {children}
       </body>
     </html>
