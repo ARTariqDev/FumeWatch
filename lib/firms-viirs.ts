@@ -204,7 +204,7 @@ async function fetchSingleViirsFeed(
   const url = `${FIRMS_AREA_API}/${mapKey}/${sourceId}/${PAKISTAN_BBOX}/${dayRange}`;
   const response = await fetch(url, {
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    next: { revalidate: 300 },
+    cache: "no-store",
   });
 
   if (!response.ok) {

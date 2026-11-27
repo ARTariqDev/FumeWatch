@@ -10,7 +10,7 @@ export async function GET(request: NextRequest) {
     const payload = await fetchPakistanViirsHotspots(days);
     return Response.json(payload, {
       headers: {
-        "Cache-Control": "public, s-maxage=300, stale-while-revalidate=600",
+        "Cache-Control": "no-store, max-age=0",
       },
     });
   } catch (error) {

@@ -11,6 +11,7 @@ import gsap from "gsap";
 import type mapboxgl from "mapbox-gl";
 import type { ViirsHotspot } from "@/lib/firms-viirs";
 import { PAKISTAN_BOUNDARY_GEOJSON } from "@/lib/pakistan-geo";
+import { PREVIEW_HOTSPOTS_GEOJSON } from "@/lib/preview-hotspots";
 
 export interface PakistanCity {
   id: string;
@@ -102,6 +103,7 @@ export interface GlobeStageHandle {
 
 interface GlobeStageProps {
   slotRef: React.RefObject<HTMLDivElement | null>;
+  showLiveHotspots: boolean;
   hotspots: ViirsHotspot[];
   selectedCityId: string | null;
   selectedHotspotId: string | null;
@@ -326,6 +328,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
   function GlobeStage(
     {
       slotRef,
+      showLiveHotspots,
       hotspots,
       selectedCityId,
       selectedHotspotId,
@@ -359,6 +362,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
     });
 
     const hotspotsRef = useRef<ViirsHotspot[]>(hotspots);
+    const showLiveRef = useRef<boolean>(showLiveHotspots);
     const onSelectCityRef = useRef(onSelectCity);
     const onSelectHotspotRef = useRef(onSelectHotspot);
 
@@ -367,15 +371,36 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
 
     useEffect(() => {
       hotspotsRef.current = hotspots;
+      showLiveRef.current = showLiveHotspots;
       const map = mapRef.current;
       if (!map || !map.isStyleLoaded()) return;
+
       const source = map.getSource("viirs-hotspots") as
         | mapboxgl.GeoJSONSource
         | undefined;
       if (source) {
-        source.setData(buildHotspotsGeoJson(hotspots));
+        source.setData(
+          showLiveHotspots
+            ? buildHotspotsGeoJson(hotspots)
+            : PREVIEW_HOTSPOTS_GEOJSON,
+        );
       }
-    }, [hotspots]);
+
+      if (map.getLayer("pakistan-boundary-fill")) {
+        map.setLayoutProperty(
+          "pakistan-boundary-fill",
+          "visibility",
+          showLiveHotspots ? "visible" : "none",
+        );
+      }
+      if (map.getLayer("pakistan-boundary-line")) {
+        map.setLayoutProperty(
+          "pakistan-boundary-line",
+          "visibility",
+          showLiveHotspots ? "visible" : "none",
+        );
+      }
+    }, [hotspots, showLiveHotspots]);
 
     useEffect(() => {
       onSelectCityRef.current = onSelectCity;
@@ -553,6 +578,9 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                   id: "pakistan-boundary-fill",
                   type: "fill",
                   source: "pakistan-boundary",
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
                   paint: {
                     "fill-color": "#ff6a32",
                     "fill-opacity": [
@@ -575,6 +603,9 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                   id: "pakistan-boundary-line",
                   type: "line",
                   source: "pakistan-boundary",
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
                   paint: {
                     "line-color": "#ff7a45",
                     "line-width": [
@@ -624,11 +655,13 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                 });
               }
 
-              // Live NASA FIRMS VIIRS Hotspots (GPU-accelerated circle layers ON TOP)
+              // Landing globe starts with global preview points; switches to live Pakistan VIIRS in map mode
               if (!map.getSource("viirs-hotspots")) {
                 map.addSource("viirs-hotspots", {
                   type: "geojson",
-                  data: buildHotspotsGeoJson(hotspotsRef.current),
+                  data: showLiveRef.current
+                    ? buildHotspotsGeoJson(hotspotsRef.current)
+                    : PREVIEW_HOTSPOTS_GEOJSON,
                 });
               }
 

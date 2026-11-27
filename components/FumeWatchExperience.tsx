@@ -6,6 +6,7 @@ import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import type { ViirsHotspot, ViirsHotspotsPayload } from "@/lib/firms-viirs";
+import { isInsidePakistan } from "@/lib/pakistan-geo";
 import Button from "./Button";
 import {
   GlobeStage,
@@ -86,11 +87,16 @@ export function FumeWatchExperience() {
     setReloadNonce((n) => n + 1);
   }, []);
 
-  // Load live VIIRS hotspots in parallel on mount (no waterfall with Mapbox init)
+  // Fetch live Pakistan-clipped VIIRS hotspots ONLY once the user opens the full map
   useEffect(() => {
+    if (!expanded) return;
+
     const controller = new AbortController();
 
-    fetch(`/api/hotspots?days=${dayRange}`, { signal: controller.signal })
+    fetch(`/api/hotspots?days=${dayRange}&v=pak50m`, {
+      signal: controller.signal,
+      cache: "no-store",
+    })
       .then(async (res) => {
         const data = (await res.json()) as ViirsHotspotsPayload & {
           error?: string;
@@ -102,7 +108,15 @@ export function FumeWatchExperience() {
       })
       .then((data) => {
         if (controller.signal.aborted) return;
-        setFeedData(data);
+        // Defensive client-side polygon clip so no out-of-Pakistan point can ever render
+        const clipped = (data.hotspots ?? []).filter((h) =>
+          isInsidePakistan(h.lng, h.lat),
+        );
+        setFeedData({
+          ...data,
+          totalDetections: clipped.length,
+          hotspots: clipped,
+        });
         setFeedError(null);
         setFeedStatus("ready");
       })
@@ -115,7 +129,7 @@ export function FumeWatchExperience() {
       });
 
     return () => controller.abort();
-  }, [dayRange, reloadNonce]);
+  }, [expanded, dayRange, reloadNonce]);
 
   // Global scroll progress bar on the navbar + subtle contour drift
   useGSAP(
@@ -252,6 +266,8 @@ export function FumeWatchExperience() {
       if (window.scrollY > 4) {
         window.scrollTo({ top: 0, behavior: "instant" });
       }
+      setFeedStatus("loading");
+      setFeedError(null);
       setPhase("flying");
       setDrawerOpen(true);
       setSelectedCityId(city?.id ?? null);
@@ -367,6 +383,7 @@ export function FumeWatchExperience() {
           <GlobeStage
             ref={globeRef}
             slotRef={slotRef}
+            showLiveHotspots={expanded}
             hotspots={allHotspots}
             selectedCityId={selectedCityId}
             selectedHotspotId={selectedHotspotId}
