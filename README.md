@@ -1,5 +1,5 @@
 # FumeWatch
-Gonna Add basic desc here
+
 
 # API's and Data Used:
 - Nasa Firms (Active and Historical Fire Data)
