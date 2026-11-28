@@ -1,0 +1,84 @@
+{
+ "version": "hazard_v2",
+ "hazard_weighting": "outcome_g2_floor15_arith_v2",
+ "primary_outcome": "G2",
+ "aggregation": "arith",
+ "anchors": {
+  "frp_mw": [
+   1.0,
+   100.0
+  ],
+  "area_km2": [
+   0.140625,
+   4.0
+  ],
+  "duration_h": [
+   0.0,
+   72.0
+  ],
+  "temperature_c": [
+   10.0,
+   40.0
+  ],
+  "wind_kmh": [
+   0.0,
+   40.0
+  ],
+  "humidity_pct": [
+   10.0,
+   100.0
+  ],
+  "slope_deg_cap": 35.0
+ },
+ "cutoffs": [
+  19,
+  26,
+  38,
+  55
+ ],
+ "cutoff_percentiles": [
+  50,
+  80,
+  95,
+  99
+ ],
+ "ratings": [
+  "Low",
+  "Moderate",
+  "High",
+  "Very High",
+  "Extreme"
+ ],
+ "pillars": {
+  "fire_behaviour": [
+   "frp_mw",
+   "area_km2",
+   "duration_h"
+  ],
+  "weather": [
+   "temperature_c",
+   "wind_kmh",
+   "humidity_pct",
+   "soil_moisture"
+  ],
+  "terrain_fuel": [
+   "slope_deg",
+   "fuel_type",
+   "vegetation_pct"
+  ]
+ },
+ "notes": "Relative index, not a probability. Fire itself only (no exposure). Weather = previous day (NASA POWER 0.5 deg). Duration = tracker duration_h (resets when a track restarts).",
+ "fuel_values": {
+  "forest": 1.0,
+  "shrub_grass": 0.8371,
+  "crop": 0.0051,
+  "urban": 0.0,
+  "bare_other": 0.0661,
+  "water": 0.0
+ },
+ "pillar_weights": {
+  "fire_behaviour": 0.5186,
+  "weather": 0.15,
+  "terrain_fuel": 0.3314
+ }
+}

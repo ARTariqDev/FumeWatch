@@ -1,0 +1,68 @@
+{
+ "dataset": "Pakistan - Subnational Administrative Boundaries (COD-AB)",
+ "hdx_id": "cod-ab-pak",
+ "resource_url": "https://data.humdata.org/dataset/a64d1ff2-7158-48c7-887d-6af69ce21906/resource/c6521e04-75e1-41be-8e02-0554a424d9f4/download/pak_admin_boundaries.geojson.zip",
+ "resource_last_modified": "2026-08-14T07:22:35",
+ "licence": "CC BY-IGO",
+ "provider": "World Food Programme SDI",
+ "disputed_areas_note": "Azad Kashmir and Gilgit-Baltistan boundaries follow this dataset; other sources differ.",
+ "sha256": "dc56da20dc578b01617f219f13a37e3be3beea78018adc902a6dee9d08dee45c",
+ "layers": {
+  "adm0": {
+   "features": 1,
+   "version": [
+    "v01"
+   ],
+   "valid_on": [
+    "2022-09-09"
+   ],
+   "repaired_geometries": [],
+   "max_area_diff_vs_dataset": 1e-05
+  },
+  "adm1": {
+   "features": 7,
+   "version": [
+    "v01"
+   ],
+   "valid_on": [
+    "2022-09-09"
+   ],
+   "repaired_geometries": [],
+   "max_area_diff_vs_dataset": 0.0001
+  },
+  "adm2": {
+   "features": 160,
+   "version": [
+    "v01"
+   ],
+   "valid_on": [
+    "2022-09-09"
+   ],
+   "repaired_geometries": [],
+   "max_area_diff_vs_dataset": 0.00082
+  }
+ },
+ "province_overlap_km2": 0.0,
+ "gap_km2": 0.0,
+ "spill_km2": 0.0,
+ "national_area_km2": 876134.1,
+ "inside_download_box": true,
+ "province_areas_km2": {
+  "Azad Kashmir": 11422.0,
+  "Balochistan": 346723.7,
+  "Gilgit Baltistan": 69760.2,
+  "Islamabad": 901.5,
+  "Khyber Pakhtunkhwa": 100897.1,
+  "Punjab": 205401.3,
+  "Sindh": 141028.2
+ },
+ "cross_check_geoboundaries_rel_diff": {
+  "Azad Kashmir": -0.0783,
+  "Balochistan": -0.0164,
+  "Gilgit Baltistan": 0.0099,
+  "Islamabad": 0.0095,
+  "Khyber Pakhtunkhwa": -0.0062,
+  "Punjab": 0.0172,
+  "Sindh": 0.024
+ }
+}

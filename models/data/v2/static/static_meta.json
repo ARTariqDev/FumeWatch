@@ -1,0 +1,76 @@
+{
+ "worldcover": {
+  "source": "ESA WorldCover 10 m 2021 v200 (AWS esa-worldcover)",
+  "read_resolution": "4x COG overview (40 m), 100 samples per 370 m cell",
+  "tiles": [
+   "N21E060",
+   "N21E063",
+   "N21E066",
+   "N21E069",
+   "N21E072",
+   "N21E075",
+   "N24E060",
+   "N24E063",
+   "N24E066",
+   "N24E069",
+   "N24E072",
+   "N24E075",
+   "N27E060",
+   "N27E063",
+   "N27E066",
+   "N27E069",
+   "N27E072",
+   "N27E075",
+   "N30E060",
+   "N30E063",
+   "N30E066",
+   "N30E069",
+   "N30E072",
+   "N30E075",
+   "N33E060",
+   "N33E063",
+   "N33E066",
+   "N33E069",
+   "N33E072",
+   "N33E075",
+   "N36E060",
+   "N36E063",
+   "N36E066",
+   "N36E069",
+   "N36E072",
+   "N36E075"
+  ],
+  "missing_tiles": [
+   "N21E060",
+   "N21E063"
+  ],
+  "groups": [
+   "forest",
+   "shrub_grass",
+   "crop",
+   "urban",
+   "bare_other",
+   "water"
+  ],
+  "missing_note": "absent from the ESA bucket (all sea); verified as 0 valid pixels in the grid"
+ },
+ "dem": {
+  "source": "Copernicus DEM GLO-90 (AWS copernicus-dem-90m)",
+  "read_resolution": "2x COG overview (~180 m), 2 x 2 samples per 370 m cell",
+  "tiles_missing_sea_or_absent": [
+   "N23E60",
+   "N23E61",
+   "N23E62",
+   "N23E63",
+   "N23E64",
+   "N23E65",
+   "N23E66",
+   "N24E60",
+   "N24E61",
+   "N24E62",
+   "N24E63",
+   "N24E64",
+   "N24E65"
+  ]
+ }
+}

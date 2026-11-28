@@ -1,0 +1,13 @@
+# fume_Detection runtime (Python 3.12). Same pinned versions as the existing backend (hf_space/requirements.txt);
+# scikit-learn must stay 1.9.1 so the saved models load exactly as trained.
+numpy==2.5.4
+pandas==3.1.1
+scipy==1.18.1
+scikit-learn==1.9.1
+joblib==1.6.0
+shapely==2.2.0
+pyproj==3.8.0
+rasterio==1.5.2
+requests==2.34.2
+fastapi==0.163.0
+uvicorn==0.54.0

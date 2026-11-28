@@ -39,3 +39,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Large model artifact (over GitHub 100 MB limit)
+models/wildfire_pm25_model/artifacts/models/rf.joblib
