@@ -68,21 +68,21 @@ export function CityCorridorsSection({
       x: 16,
       skewX: -8,
       scale: 1.03,
-      color: "#0b0b0a",
+      color: "#ffffff",
       duration: 0.26,
       ease: "back.out(2)",
       overwrite: "auto",
     });
     gsap.to(badge, {
       backgroundColor: "#0b0b0a",
-      color: "#ff6a32",
+      color: "#ffffff",
       rotation: -5,
       duration: 0.2,
       overwrite: "auto",
     });
     gsap.to(arrow, {
       x: 8,
-      color: "#0b0b0a",
+      color: "#ffffff",
       duration: 0.22,
       ease: "power2.out",
       overwrite: "auto",
@@ -171,8 +171,6 @@ export function CityCorridorsSection({
                 onClick={() => onLaunchCity(city)}
                 onPointerEnter={(e) => handleEnter(e.currentTarget)}
                 onPointerLeave={(e) => handleLeave(e.currentTarget)}
-                onFocus={(e) => handleEnter(e.currentTarget)}
-                onBlur={(e) => handleLeave(e.currentTarget)}
                 className="group relative flex w-full cursor-pointer flex-col justify-between gap-3 overflow-hidden px-3 py-6 text-left sm:flex-row sm:items-center sm:px-5 sm:py-7"
               >
                 {/* Button-hue two-tone Persona slash (peach-ember #fdba74 lead -> crimson-ember jagged) */}
@@ -206,12 +204,12 @@ export function CityCorridorsSection({
                 </div>
 
                 <div className="relative z-10 flex flex-wrap items-center gap-4 sm:gap-8">
-                  <span className="font-mono text-[10px] tracking-[0.12em] text-[#9a9186] uppercase transition-colors group-hover:text-[#0b0b0a]/80">
+                  <span className="font-mono text-[10px] tracking-[0.12em] text-[#9a9186] uppercase transition-colors group-hover:text-white">
                     {city.corridor}
                   </span>
-                  <span className="hidden font-mono text-[10px] tracking-[0.1em] text-[#756d63] transition-colors group-hover:text-[#0b0b0a]/70 md:inline">
+                  <span className="hidden font-mono text-[10px] tracking-[0.1em] text-[#756d63] transition-colors group-hover:text-white/90 md:inline">
                     {cityCounts && cityCounts[city.id] !== undefined
-                      ? `${cityCounts[city.id]} VIIRS HOTSPOTS`
+                      ? `${cityCounts[city.id]} VIIRS FIRES`
                       : `${city.lat.toFixed(2)}°N ${city.lng.toFixed(2)}°E`}
                   </span>
                   <span

@@ -16,3 +16,7 @@ Need to add wasiq's hardware schematics and 3d Model with an explanation here
 
 # Research Abstract
 Need to add link to research abstract/paper here
+
+
+# Challanges we faced
+There are 

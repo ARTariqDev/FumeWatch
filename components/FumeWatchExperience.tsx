@@ -6,8 +6,10 @@ import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import type { ClusteredFire, ViirsHotspotsPayload } from "@/lib/firms-viirs";
+import type { FireModelsResponse } from "@/lib/fire-models";
 import { isInsidePakistan } from "@/lib/pakistan-geo";
 import Button from "./Button";
+import { FireModelInspector } from "./FireModelInspector";
 import {
   GlobeStage,
   PAKISTAN_CITIES,
@@ -30,17 +32,101 @@ gsap.registerPlugin(useGSAP, ScrollTrigger);
 
 type HeroPhase = "orbit" | "flying" | "app" | "returning";
 type FeedStatus = "loading" | "ready" | "error";
+type TimeMode = "active" | "range";
+
+const AUTO_REFRESH_MS = 30 * 60 * 1000; // 30 minutes
+const AUTO_RELOAD_STORAGE_KEY = "fw_auto_reload_state";
 
 const CONTOUR_PATHS = Array.from({ length: 5 }, (_, index) => {
   const y = 30 * index;
   return `M-60 ${160 + y} C70 ${110 + y} 105 ${225 + y} 224 ${180 + y} S365 ${88 + y} 498 ${144 + y} 615 ${215 + y} 744 ${160 + y} 872 ${84 + y} 1015 ${148 + y} 1134 ${232 + y} 1280 ${156 + y}`;
 });
 
-const DAY_WINDOWS = [
-  { days: 1, label: "24H" },
-  { days: 2, label: "48H" },
-  { days: 5, label: "5D" },
+const ACTIVE_RECENCY_LEGEND = [
+  { label: "0–3H", color: "#fde047" },
+  { label: "3–6H", color: "#ff6a32" },
+  { label: "6–12H", color: "#ea580c" },
+  { label: "12–24H", color: "#dc2626" },
 ] as const;
+
+const RANGE_DATE_PALETTE = [
+  "#38bdf8",
+  "#34d399",
+  "#a3e635",
+  "#fde047",
+  "#fb923c",
+  "#ff6a32",
+  "#f43f5e",
+  "#c084fc",
+  "#facc15",
+  "#fb7185",
+] as const;
+
+function toIsoDate(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+interface DateTimeRange {
+  start: string;
+  startTime: string;
+  end: string;
+  endTime: string;
+}
+
+function defaultDateRange(): DateTimeRange {
+  const now = new Date();
+  const end = toIsoDate(now);
+  const startDate = new Date(now.getTime() - 2 * 86400000);
+  return {
+    start: toIsoDate(startDate),
+    startTime: "00:00",
+    end,
+    endTime: "23:59",
+  };
+}
+
+function formatPktHHMM(ms: number): string {
+  const pkt = new Date(ms + 5 * 3600000);
+  const hh = String(pkt.getUTCHours()).padStart(2, "0");
+  const mm = String(pkt.getUTCMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function getRecencyColor(ageHours: number): string {
+  if (ageHours <= 3) return "#fde047";
+  if (ageHours <= 6) return "#ff6a32";
+  if (ageHours <= 12) return "#ea580c";
+  return "#dc2626";
+}
+
+function parseUtcMs(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function formatShortDate(isoDate: string): string {
+  const ms = Date.parse(`${isoDate}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return isoDate;
+  return new Date(ms).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function enumerateDates(start: string, end: string): string[] {
+  const startMs = Date.parse(`${start}T00:00:00Z`);
+  const endMs = Date.parse(`${end}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs > endMs) {
+    return [];
+  }
+  const days: string[] = [];
+  for (let ms = startMs; ms <= endMs && days.length < 10; ms += 86400000) {
+    days.push(new Date(ms).toISOString().slice(0, 10));
+  }
+  return days;
+}
 
 function approxDistanceKm(
   lat1: number,
@@ -71,21 +157,99 @@ export function FumeWatchExperience() {
   const [selectedClusterId, setSelectedClusterId] = useState<string | null>(
     null,
   );
-  const [dayRange, setDayRange] = useState<number>(2);
+  const [timeMode, setTimeMode] = useState<TimeMode>("active");
+  // Default to active fires within the last 12 hours; user can scrub 1..24h
+  const [hoursBefore, setHoursBefore] = useState<number>(12);
+  const [draftRange, setDraftRange] = useState<DateTimeRange>({
+    start: "",
+    startTime: "00:00",
+    end: "",
+    endTime: "23:59",
+  });
+  const [appliedRange, setAppliedRange] = useState<DateTimeRange>({
+    start: "",
+    startTime: "00:00",
+    end: "",
+    endTime: "23:59",
+  });
+  const [referenceNowMs, setReferenceNowMs] = useState<number>(0);
   const [feedStatus, setFeedStatus] = useState<FeedStatus>("loading");
   const [feedError, setFeedError] = useState<string | null>(null);
   const [feedData, setFeedData] = useState<ViirsHotspotsPayload | null>(null);
+  const [modelCache, setModelCache] = useState<
+    Record<string, FireModelsResponse>
+  >({});
+  const [modelLoadingId, setModelLoadingId] = useState<string | null>(null);
+  const [modelError, setModelError] = useState<string | null>(null);
+  const modelAbortRef = useRef<AbortController | null>(null);
 
   const expanded = phase === "flying" || phase === "app";
   const showMapChrome = phase === "app";
 
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  const handleChangeDayRange = useCallback((days: number) => {
+  const todayIso = useMemo(
+    () => (referenceNowMs > 0 ? toIsoDate(new Date(referenceNowMs)) : ""),
+    [referenceNowMs],
+  );
+
+  const buildHotspotsApiUrl = useCallback(
+    (extraParams = "") => {
+      if (timeMode === "range") {
+        return `/api/hotspots?startDate=${encodeURIComponent(appliedRange.start)}&startTime=${encodeURIComponent(appliedRange.startTime)}&endDate=${encodeURIComponent(appliedRange.end)}&endTime=${encodeURIComponent(appliedRange.endTime)}&v=pak50m${extraParams}`;
+      }
+      // Fetch 2 days from FIRMS so a full 24h rolling window is always available across UTC midnight
+      return `/api/hotspots?days=2&v=pak50m${extraParams}`;
+    },
+    [
+      timeMode,
+      appliedRange.start,
+      appliedRange.startTime,
+      appliedRange.end,
+      appliedRange.endTime,
+    ],
+  );
+
+  const handleSwitchTimeMode = useCallback((nextMode: TimeMode) => {
+    setTimeMode(nextMode);
+    setSelectedClusterId(null);
     setFeedStatus("loading");
     setFeedError(null);
-    setDayRange(days);
   }, []);
+
+  const handleApplyDateRange = useCallback(() => {
+    let start = draftRange.start;
+    let end = draftRange.end;
+    let startTime = draftRange.startTime || "00:00";
+    let endTime = draftRange.endTime || "23:59";
+    if (!start || !end) return;
+
+    const sMs = Date.parse(`${start}T${startTime}:00+05:00`);
+    const eMs = Date.parse(`${end}T${endTime}:59+05:00`);
+    if (Number.isFinite(sMs) && Number.isFinite(eMs) && sMs > eMs) {
+      [start, end] = [end, start];
+      [startTime, endTime] = [endTime, startTime];
+    }
+    // Enforce NASA FIRMS 10-day maximum span
+    const startDayMs = Date.parse(`${start}T00:00:00Z`);
+    const endDayMs = Date.parse(`${end}T00:00:00Z`);
+    if (endDayMs - startDayMs > 9 * 86400000) {
+      start = new Date(endDayMs - 9 * 86400000).toISOString().slice(0, 10);
+    }
+    const nextRange: DateTimeRange = { start, startTime, end, endTime };
+    setDraftRange(nextRange);
+    setAppliedRange(nextRange);
+    setTimeMode("range");
+    setSelectedClusterId(null);
+    setFeedStatus("loading");
+    setFeedError(null);
+    setReloadNonce((n) => n + 1);
+  }, [
+    draftRange.start,
+    draftRange.startTime,
+    draftRange.end,
+    draftRange.endTime,
+  ]);
 
   const handleRefreshFeed = useCallback(() => {
     setFeedStatus("loading");
@@ -99,7 +263,7 @@ export function FumeWatchExperience() {
 
     const controller = new AbortController();
 
-    fetch(`/api/hotspots?days=${dayRange}&v=pak50m`, {
+    fetch(buildHotspotsApiUrl(), {
       signal: controller.signal,
       cache: "no-store",
     })
@@ -128,6 +292,7 @@ export function FumeWatchExperience() {
           clusters: clippedClusters,
           hotspots: clippedHotspots,
         });
+        setReferenceNowMs(Date.now());
         setFeedError(null);
         setFeedStatus("ready");
       })
@@ -140,7 +305,50 @@ export function FumeWatchExperience() {
       });
 
     return () => controller.abort();
-  }, [expanded, dayRange, reloadNonce]);
+  }, [expanded, buildHotspotsApiUrl, reloadNonce]);
+
+  // Every 30 minutes, automatically query the VIIRS hotspots API for new data and reload the page
+  useEffect(() => {
+    const id = window.setInterval(async () => {
+      try {
+        await fetch(buildHotspotsApiUrl(`&auto=1&t=${Date.now()}`), {
+          cache: "no-store",
+        });
+      } catch {
+        // Proceed with page reload even if pre-fetch hit a transient network hiccup
+      }
+      try {
+        window.sessionStorage.setItem(
+          AUTO_RELOAD_STORAGE_KEY,
+          JSON.stringify({
+            inMap: expanded,
+            cityId: selectedCityId,
+            timeMode,
+            hoursBefore,
+            start: appliedRange.start,
+            startTime: appliedRange.startTime,
+            end: appliedRange.end,
+            endTime: appliedRange.endTime,
+          }),
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+      window.location.reload();
+    }, AUTO_REFRESH_MS);
+
+    return () => window.clearInterval(id);
+  }, [
+    buildHotspotsApiUrl,
+    expanded,
+    selectedCityId,
+    timeMode,
+    hoursBefore,
+    appliedRange.start,
+    appliedRange.startTime,
+    appliedRange.end,
+    appliedRange.endTime,
+  ]);
 
   // Global scroll progress bar on the navbar + subtle contour drift
   useGSAP(
@@ -292,6 +500,65 @@ export function FumeWatchExperience() {
     [phase],
   );
 
+  // On client mount, initialize current clock/date range and restore state after a 30-min auto-reload
+  const restoredAutoReloadRef = useRef(false);
+  useEffect(() => {
+    if (restoredAutoReloadRef.current) return;
+    restoredAutoReloadRef.current = true;
+
+    let saved: {
+      inMap?: boolean;
+      cityId?: string | null;
+      timeMode?: TimeMode;
+      hoursBefore?: number;
+      start?: string;
+      startTime?: string;
+      end?: string;
+      endTime?: string;
+    } | null = null;
+    try {
+      const raw = window.sessionStorage.getItem(AUTO_RELOAD_STORAGE_KEY);
+      if (raw) {
+        window.sessionStorage.removeItem(AUTO_RELOAD_STORAGE_KEY);
+        saved = JSON.parse(raw);
+      }
+    } catch {
+      saved = null;
+    }
+
+    const timer = window.setTimeout(() => {
+      setReferenceNowMs(Date.now());
+      const def = defaultDateRange();
+      const restoredRange: DateTimeRange = {
+        start: saved?.start || def.start,
+        startTime: saved?.startTime || def.startTime,
+        end: saved?.end || def.end,
+        endTime: saved?.endTime || def.endTime,
+      };
+      setDraftRange(restoredRange);
+      setAppliedRange(restoredRange);
+
+      if (saved?.timeMode === "active" || saved?.timeMode === "range") {
+        setTimeMode(saved.timeMode);
+      }
+      if (
+        typeof saved?.hoursBefore === "number" &&
+        saved.hoursBefore >= 1 &&
+        saved.hoursBefore <= 24
+      ) {
+        setHoursBefore(Math.round(saved.hoursBefore));
+      }
+      if (saved?.inMap) {
+        const city = saved.cityId
+          ? PAKISTAN_CITIES.find((c) => c.id === saved.cityId) ?? null
+          : null;
+        void launchMap(city);
+      }
+    }, 60);
+
+    return () => window.clearTimeout(timer);
+  }, [launchMap]);
+
   const handleExploreHotspots = useCallback(() => {
     void launchMap(null);
   }, [launchMap]);
@@ -308,20 +575,85 @@ export function FumeWatchExperience() {
 
   const handleSelectCity = useCallback(
     (city: PakistanCity) => {
+      if (selectedCityId === city.id) {
+        setSelectedCityId(null);
+        setSelectedClusterId(null);
+        globeRef.current?.resetPakistan(drawerOpen);
+        return;
+      }
       setSelectedCityId(city.id);
       setSelectedClusterId(null);
       globeRef.current?.focusCity(city, drawerOpen);
     },
-    [drawerOpen],
+    [drawerOpen, selectedCityId],
+  );
+
+  const fetchModelsForCluster = useCallback(
+    async (cluster: ClusteredFire, force = false) => {
+      if (!force && modelCache[cluster.id]) {
+        setModelError(null);
+        setModelLoadingId(null);
+        return;
+      }
+      modelAbortRef.current?.abort();
+      const controller = new AbortController();
+      modelAbortRef.current = controller;
+
+      setModelLoadingId(cluster.id);
+      setModelError(null);
+
+      try {
+        const res = await fetch("/api/fire-models", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            fire_event: cluster.rawFireEvent,
+            context_detections: feedData?.contextDetections ?? [],
+            include_hazard: true,
+            include_prediction: true,
+            data_source: "NRT",
+          }),
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        const data = (await res.json()) as FireModelsResponse & {
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        if (controller.signal.aborted) return;
+        setModelCache((prev) => ({ ...prev, [cluster.id]: data }));
+        setModelLoadingId(null);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setModelError(
+          err instanceof Error
+            ? err.message
+            : "Failed to run VIIRS hazard & prediction models",
+        );
+        setModelLoadingId(null);
+      }
+    },
+    [feedData, modelCache],
   );
 
   const handleSelectCluster = useCallback(
     (cluster: ClusteredFire) => {
       setSelectedClusterId(cluster.id);
-      globeRef.current?.focusCluster(cluster, drawerOpen);
+      setDrawerOpen(true);
+      globeRef.current?.focusCluster(cluster, true);
+      void fetchModelsForCluster(cluster);
     },
-    [drawerOpen],
+    [fetchModelsForCluster],
   );
+
+  const handleClearCluster = useCallback(() => {
+    modelAbortRef.current?.abort();
+    setSelectedClusterId(null);
+    setModelLoadingId(null);
+    setModelError(null);
+  }, []);
 
   const handleResetPakistan = useCallback(() => {
     setSelectedCityId(null);
@@ -351,14 +683,174 @@ export function FumeWatchExperience() {
     [selectedCityId],
   );
 
+  // Filter fires & constituent hotspots by the active hours-before slider (1..24h) or selected date range
+  const {
+    timeFilteredClusters,
+    timeFilteredHotspots,
+    clusterColors,
+    hotspotColors,
+    rangeDateLegend,
+    latestPassAgeHours,
+  } = useMemo(() => {
+    const cColors: Record<string, string> = {};
+    const hColors: Record<string, string> = {};
+
+    const latestMs = parseUtcMs(feedData?.latestPassUtc);
+    const latestAge =
+      latestMs !== null
+        ? Math.max(0, (referenceNowMs - latestMs) / 3600000)
+        : null;
+
+    if (timeMode === "active") {
+      const cutoffMs = referenceNowMs - hoursBefore * 3600000;
+
+      const filteredC = allClusters.filter((c) => {
+        const ms =
+          parseUtcMs(c.lastDetectionUtc) ?? parseUtcMs(c.firstDetectionUtc);
+        if (ms === null) return true;
+        return ms >= cutoffMs;
+      });
+      for (const c of filteredC) {
+        const ms =
+          parseUtcMs(c.lastDetectionUtc) ?? parseUtcMs(c.firstDetectionUtc);
+        const ageH = ms !== null ? Math.max(0, (referenceNowMs - ms) / 3600000) : 0;
+        cColors[c.id] = getRecencyColor(ageH);
+      }
+
+      const filteredH = allHotspots.filter((h) => h.acquiredMs >= cutoffMs);
+      for (const h of filteredH) {
+        const ageH = Math.max(0, (referenceNowMs - h.acquiredMs) / 3600000);
+        hColors[h.id] = getRecencyColor(ageH);
+      }
+
+      return {
+        timeFilteredClusters: filteredC,
+        timeFilteredHotspots: filteredH,
+        clusterColors: cColors,
+        hotspotColors: hColors,
+        rangeDateLegend: [] as Array<{ date: string; label: string; color: string }>,
+        latestPassAgeHours: latestAge,
+      };
+    }
+
+    // Date/time range mode: color-code by time slice (single day) or calendar day (multi-day)
+    const rangeDays = enumerateDates(appliedRange.start, appliedRange.end);
+    const legend: Array<{ date: string; label: string; color: string }> = [];
+
+    if (rangeDays.length === 1 && appliedRange.start) {
+      const sMs = Date.parse(
+        `${appliedRange.start}T${appliedRange.startTime || "00:00"}:00+05:00`,
+      );
+      const eMs = Date.parse(
+        `${appliedRange.end}T${appliedRange.endTime || "23:59"}:59+05:00`,
+      );
+      const bucketCount = 4;
+      const totalSpan = Math.max(60000, eMs - sMs);
+      const sliceColors = ["#38bdf8", "#34d399", "#fde047", "#ff6a32"];
+      for (let i = 0; i < bucketCount; i++) {
+        const bStart = sMs + (totalSpan * i) / bucketCount;
+        const bEnd = sMs + (totalSpan * (i + 1)) / bucketCount;
+        legend.push({
+          date: `slice-${i}`,
+          label: `${formatPktHHMM(bStart)}–${formatPktHHMM(bEnd)}`,
+          color: sliceColors[i],
+        });
+      }
+      const bucketColor = (ms: number | null) => {
+        if (ms === null || !Number.isFinite(sMs)) return "#ff6a32";
+        const idx = Math.min(
+          bucketCount - 1,
+          Math.max(0, Math.floor(((ms - sMs) / totalSpan) * bucketCount)),
+        );
+        return sliceColors[idx];
+      };
+      for (const c of allClusters) {
+        const ms =
+          parseUtcMs(c.lastDetectionUtc) ?? parseUtcMs(c.firstDetectionUtc);
+        cColors[c.id] = bucketColor(ms);
+      }
+      for (const h of allHotspots) {
+        hColors[h.id] = bucketColor(h.acquiredMs);
+      }
+    } else {
+      const dayColorMap = new Map<string, string>();
+      rangeDays.forEach((day, idx) => {
+        const color = RANGE_DATE_PALETTE[idx % RANGE_DATE_PALETTE.length];
+        dayColorMap.set(day, color);
+        legend.push({ date: day, label: formatShortDate(day), color });
+      });
+
+      for (const c of allClusters) {
+        const ms =
+          parseUtcMs(c.lastDetectionUtc) ?? parseUtcMs(c.firstDetectionUtc);
+        const pktDay =
+          ms !== null
+            ? new Date(ms + 5 * 3600000).toISOString().slice(0, 10)
+            : (c.lastDetectionUtc || c.firstDetectionUtc || "").slice(0, 10);
+        cColors[c.id] = dayColorMap.get(pktDay) ?? "#ff6a32";
+      }
+      for (const h of allHotspots) {
+        const pktDay = new Date(h.acquiredMs + 5 * 3600000)
+          .toISOString()
+          .slice(0, 10);
+        hColors[h.id] = dayColorMap.get(pktDay) ?? "#ff6a32";
+      }
+    }
+
+    return {
+      timeFilteredClusters: allClusters,
+      timeFilteredHotspots: allHotspots,
+      clusterColors: cColors,
+      hotspotColors: hColors,
+      rangeDateLegend: legend,
+      latestPassAgeHours: latestAge,
+    };
+  }, [
+    allClusters,
+    allHotspots,
+    timeMode,
+    hoursBefore,
+    referenceNowMs,
+    appliedRange.start,
+    appliedRange.startTime,
+    appliedRange.end,
+    appliedRange.endTime,
+    feedData?.latestPassUtc,
+  ]);
+
+  const filteredCityCounts = useMemo(() => {
+    if (!feedData) return undefined;
+    const counts: Record<string, number> = {};
+    for (const city of PAKISTAN_CITIES) {
+      counts[city.id] = 0;
+    }
+    for (const c of timeFilteredClusters) {
+      for (const city of PAKISTAN_CITIES) {
+        if (approxDistanceKm(c.lat, c.lng, city.lat, city.lng) <= 120) {
+          counts[city.id] = (counts[city.id] ?? 0) + 1;
+        }
+      }
+    }
+    return counts;
+  }, [feedData, timeFilteredClusters]);
+
   const scopedClusters = useMemo(() => {
-    if (!selectedCity) return allClusters;
-    return allClusters.filter(
+    if (!selectedCity) return timeFilteredClusters;
+    return timeFilteredClusters.filter(
       (c) =>
         approxDistanceKm(c.lat, c.lng, selectedCity.lat, selectedCity.lng) <=
         120,
     );
-  }, [allClusters, selectedCity]);
+  }, [timeFilteredClusters, selectedCity]);
+
+  const scopedHotspots = useMemo(() => {
+    if (!selectedCity) return timeFilteredHotspots;
+    return timeFilteredHotspots.filter(
+      (h) =>
+        approxDistanceKm(h.lat, h.lng, selectedCity.lat, selectedCity.lng) <=
+        120,
+    );
+  }, [timeFilteredHotspots, selectedCity]);
 
   const topClusters = useMemo(
     () => scopedClusters.slice(0, 15),
@@ -372,6 +864,21 @@ export function FumeWatchExperience() {
       0,
     );
   }, [scopedClusters]);
+
+  const selectedCluster = useMemo(
+    () =>
+      selectedClusterId
+        ? (scopedClusters.find((c) => c.id === selectedClusterId) ??
+          allClusters.find((c) => c.id === selectedClusterId) ??
+          null)
+        : null,
+    [selectedClusterId, scopedClusters, allClusters],
+  );
+
+  const activeModels = selectedCluster
+    ? (modelCache[selectedCluster.id] ?? null)
+    : null;
+  const activePredictionGeoJson = activeModels?.predictionGeoJson ?? null;
 
   return (
     <div ref={rootRef} className="min-h-screen bg-[#0b0b0a] text-[#f0ece5]">
@@ -404,8 +911,11 @@ export function FumeWatchExperience() {
             ref={globeRef}
             slotRef={slotRef}
             showLiveHotspots={expanded}
-            clusters={allClusters}
-            hotspots={allHotspots}
+            clusters={scopedClusters}
+            hotspots={scopedHotspots}
+            clusterColors={clusterColors}
+            hotspotColors={hotspotColors}
+            predictionGeoJson={activePredictionGeoJson}
             selectedCityId={selectedCityId}
             selectedClusterId={selectedClusterId}
             onSelectCity={handleSelectCity}
@@ -522,13 +1032,12 @@ export function FumeWatchExperience() {
                   : "Pakistan VIIRS"}
               </span>
               <span
-                className={`cut-slant-badge px-2.5 py-0.5 font-mono text-[9px] font-bold tracking-[0.14em] uppercase ${
-                  feedStatus === "ready"
-                    ? "bg-[#ff6a32] text-[#0b0b0a]"
-                    : feedStatus === "error"
-                      ? "bg-[#8c1d18] text-[#f0ece5]"
-                      : "bg-[#f0ece5] text-[#0b0b0a]"
-                }`}
+                className={`cut-slant-badge px-2.5 py-0.5 font-mono text-[9px] font-bold tracking-[0.14em] uppercase ${feedStatus === "ready"
+                  ? "bg-[#ff6a32] text-[#0b0b0a]"
+                  : feedStatus === "error"
+                    ? "bg-[#8c1d18] text-[#f0ece5]"
+                    : "bg-[#f0ece5] text-[#0b0b0a]"
+                  }`}
               >
                 {feedStatus === "ready"
                   ? "VIIRS LIVE"
@@ -538,37 +1047,181 @@ export function FumeWatchExperience() {
               </span>
             </div>
 
-            {/* Day Window Switcher + Refresh */}
-            <div className="flex items-center justify-between border-b border-[rgba(241,226,207,0.12)] px-4 py-2">
-              <div
-                className="flex items-center gap-1"
-                role="group"
-                aria-label="Detection window"
-              >
-                {DAY_WINDOWS.map((win) => (
+            {/* Time Mode Switcher (Active 1-24H vs Date Range) + Refresh */}
+            <div className="border-b border-[rgba(241,226,207,0.12)] px-4 py-2.5">
+              <div className="flex items-center justify-between">
+                <div
+                  className="flex items-center gap-1"
+                  role="group"
+                  aria-label="Time filter mode"
+                >
                   <button
-                    key={win.days}
                     type="button"
-                    onClick={() => handleChangeDayRange(win.days)}
-                    className={`cursor-pointer -skew-x-12 px-2.5 py-1 font-mono text-[9px] tracking-[0.14em] uppercase transition-colors ${
-                      dayRange === win.days
-                        ? "bg-[#f0ece5] text-[#0b0b0a] font-bold"
-                        : "text-[#8d877f] hover:text-[#f0ece5]"
-                    }`}
+                    onClick={() => handleSwitchTimeMode("active")}
+                    className={`cursor-pointer -skew-x-12 px-2.5 py-1 font-mono text-[9px] tracking-[0.14em] uppercase transition-colors ${timeMode === "active"
+                      ? "bg-[#ff6a32] text-white font-bold"
+                      : "text-[#8d877f] hover:text-white"
+                      }`}
                   >
-                    <span className="inline-block skew-x-12">{win.label}</span>
+                    <span className="inline-block skew-x-12">Active Now</span>
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchTimeMode("range")}
+                    className={`cursor-pointer -skew-x-12 px-2.5 py-1 font-mono text-[9px] tracking-[0.14em] uppercase transition-colors ${timeMode === "range"
+                      ? "bg-[#ff6a32] text-white font-bold"
+                      : "text-[#8d877f] hover:text-white"
+                      }`}
+                  >
+                    <span className="inline-block skew-x-12">Date Range</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleRefreshFeed}
+                  disabled={feedStatus === "loading"}
+                  className="cursor-pointer font-mono text-[9px] font-semibold tracking-[0.14em] text-[#ff7a45] uppercase transition-colors hover:text-[#ffa078] disabled:opacity-40"
+                >
+                  {feedStatus === "loading" ? "Loading…" : "Refresh ↻"}
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={handleRefreshFeed}
-                disabled={feedStatus === "loading"}
-                className="cursor-pointer font-mono text-[9px] font-semibold tracking-[0.14em] text-[#ff7a45] uppercase transition-colors hover:text-[#ffa078] disabled:opacity-40"
-              >
-                {feedStatus === "loading" ? "Loading…" : "Refresh ↻"}
-              </button>
+              {timeMode === "active" ? (
+                <div className="mt-2.5 space-y-2">
+                  <div className="flex items-center justify-between font-mono text-[9px] tracking-[0.12em] uppercase">
+                    <span className="text-[#9a9186]">Lookback Window</span>
+                    <span className="font-bold text-[#fdba74]">
+                      Up to {hoursBefore}h ago
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={24}
+                    step={1}
+                    value={hoursBefore}
+                    aria-label="Show fires up to n hours before"
+                    onChange={(e) => setHoursBefore(Number(e.target.value))}
+                    className="h-1.5 w-full cursor-pointer appearance-none rounded-none bg-white/15 accent-[#ff6a32]"
+                  />
+                  <div className="flex items-center justify-between font-mono text-[8px] text-[#756d63]">
+                    <span>1H</span>
+                    <span>6H</span>
+                    <span>12H</span>
+                    <span>18H</span>
+                    <span>24H</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 font-mono text-[8px] tracking-[0.1em] text-[#9a9186] uppercase">
+                    {ACTIVE_RECENCY_LEGEND.map((item) => (
+                      <span
+                        key={item.label}
+                        className="inline-flex items-center gap-1"
+                      >
+                        <span
+                          className="inline-block h-2 w-2 rounded-full"
+                          style={{ backgroundColor: item.color }}
+                        />
+                        {item.label}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-2.5 space-y-2">
+                  <div className="space-y-1.5">
+                    <div>
+                      <span className="block font-mono text-[8px] tracking-[0.12em] text-[#8d877f] uppercase">
+                        From (PKT)
+                      </span>
+                      <div className="mt-0.5 grid grid-cols-[1fr_86px] gap-1.5">
+                        <input
+                          type="date"
+                          aria-label="Start date"
+                          value={draftRange.start}
+                          max={todayIso}
+                          onChange={(e) =>
+                            setDraftRange((prev) => ({
+                              ...prev,
+                              start: e.target.value,
+                            }))
+                          }
+                          className="w-full border border-white/15 bg-black px-1.5 py-1 font-mono text-[10px] text-white outline-none focus:border-[#ff6a32]"
+                        />
+                        <input
+                          type="time"
+                          aria-label="Start time"
+                          value={draftRange.startTime}
+                          onChange={(e) =>
+                            setDraftRange((prev) => ({
+                              ...prev,
+                              startTime: e.target.value,
+                            }))
+                          }
+                          className="w-full border border-white/15 bg-black px-1.5 py-1 font-mono text-[10px] text-white outline-none focus:border-[#ff6a32]"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="block font-mono text-[8px] tracking-[0.12em] text-[#8d877f] uppercase">
+                        To (PKT)
+                      </span>
+                      <div className="mt-0.5 grid grid-cols-[1fr_86px_auto] gap-1.5">
+                        <input
+                          type="date"
+                          aria-label="End date"
+                          value={draftRange.end}
+                          max={todayIso}
+                          onChange={(e) =>
+                            setDraftRange((prev) => ({
+                              ...prev,
+                              end: e.target.value,
+                            }))
+                          }
+                          className="w-full border border-white/15 bg-black px-1.5 py-1 font-mono text-[10px] text-white outline-none focus:border-[#ff6a32]"
+                        />
+                        <input
+                          type="time"
+                          aria-label="End time"
+                          value={draftRange.endTime}
+                          onChange={(e) =>
+                            setDraftRange((prev) => ({
+                              ...prev,
+                              endTime: e.target.value,
+                            }))
+                          }
+                          className="w-full border border-white/15 bg-black px-1.5 py-1 font-mono text-[10px] text-white outline-none focus:border-[#ff6a32]"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleApplyDateRange}
+                          disabled={feedStatus === "loading"}
+                          className="cursor-pointer border border-[#ff6a32]/70 bg-[#ff6a32]/20 px-2.5 py-1 font-mono text-[9px] font-bold tracking-[0.12em] text-white uppercase transition-colors hover:bg-[#ff6a32] disabled:opacity-40"
+                        >
+                          Go
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  {rangeDateLegend.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-0.5 font-mono text-[8px] tracking-[0.08em] text-[#c7beb4] uppercase">
+                      {rangeDateLegend.map((item) => (
+                        <span
+                          key={item.date}
+                          className="inline-flex items-center gap-1"
+                        >
+                          <span
+                            className="inline-block h-2 w-2 rounded-full"
+                            style={{ backgroundColor: item.color }}
+                          />
+                          {item.label}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Real Live VIIRS Metrics — Persona angled cutout plates in Button.jsx jet-black + ember hues */}
@@ -604,103 +1257,140 @@ export function FumeWatchExperience() {
               </div>
             )}
 
-            {/* Scrollable Body: Monitored Cities + Top Live VIIRS Detections */}
+            {/* Scrollable Body: Fire Model Inspector (when a fire is selected) OR Cities + Clustered Fires */}
             <div className="flex-1 overflow-y-auto px-4 py-3">
-              <div className="mb-1.5 flex items-center justify-between font-mono text-[9px] tracking-[0.14em] text-[#71695f] uppercase">
-                <span>Airshed Focus</span>
-                {selectedCity ? (
-                  <button
-                    type="button"
-                    onClick={handleResetPakistan}
-                    className="cursor-pointer text-[#ff7a45] underline decoration-[#ff6a32]/40 underline-offset-2"
-                  >
-                    All Pakistan
-                  </button>
-                ) : (
-                  <span>Nearby (120km)</span>
-                )}
-              </div>
-
-              <SidebarCityMenu
-                selectedCityId={selectedCityId}
-                cityCounts={feedData?.cityCounts}
-                onSelectCity={handleSelectCity}
-              />
-
-              {/* Top Clustered Fires */}
-              <div className="mt-5 mb-2 flex items-center justify-between border-t border-[rgba(241,226,207,0.1)] pt-4 font-mono text-[9px] tracking-[0.14em] text-[#71695f] uppercase">
-                <span>Clustered Fire Events</span>
-                <span>Total FRP</span>
-              </div>
-
-              {feedStatus === "loading" && !topClusters.length ? (
-                <p className="py-4 font-mono text-[10px] text-[#8d877f]">
-                  Clustering live VIIRS detections…
-                </p>
-              ) : topClusters.length === 0 ? (
-                <p className="py-4 font-mono text-[10px] text-[#8d877f]">
-                  No clustered VIIRS fire events in this window.
-                </p>
+              {selectedCluster ? (
+                <FireModelInspector
+                  cluster={selectedCluster}
+                  models={activeModels}
+                  loading={modelLoadingId === selectedCluster.id}
+                  error={modelError}
+                  onClose={handleClearCluster}
+                  onRetry={() => void fetchModelsForCluster(selectedCluster, true)}
+                />
               ) : (
-                <ul className="divide-y divide-[rgba(241,226,207,0.08)]">
-                  {topClusters.map((cluster) => {
-                    const isSelected = cluster.id === selectedClusterId;
-                    return (
-                      <li key={cluster.id}>
-                        <button
-                          type="button"
-                          onClick={() => handleSelectCluster(cluster)}
-                          className={`flex w-full cursor-pointer items-center justify-between py-2.5 text-left transition-colors ${
-                            isSelected
-                              ? "text-[#ff7a45]"
-                              : "text-[#e6dfd5] hover:text-[#ff7a45]"
-                          }`}
-                        >
-                          <div className="min-w-0 pr-2">
-                            <div className="flex items-center gap-2 font-mono text-[11px]">
-                              <span className="font-semibold text-[#fdba74]">
-                                #{cluster.fireNumber}
-                              </span>
-                              <span className="truncate">
-                                {cluster.distanceKm} km {cluster.nearestCityName}
-                              </span>
-                            </div>
-                            <div className="mt-0.5 truncate font-mono text-[9px] text-[#8d877f]">
-                              {cluster.detectionCount} det &middot;{" "}
-                              {cluster.passCount} pass &middot;{" "}
-                              {cluster.areaKm2.toFixed(2)} km&sup2;
-                              {cluster.durationHours > 0
-                                ? ` · ${cluster.durationHours}h`
-                                : ""}
-                            </div>
-                          </div>
-                          <div className="shrink-0 text-right font-mono">
-                            <div className="text-[11px] font-semibold text-[#ff6a32]">
-                              {cluster.frpSum.toFixed(1)} MW
-                            </div>
-                            <div className="text-[8px] tracking-wider text-[#71695f] uppercase">
-                              Peak {cluster.peakFrp.toFixed(0)}
-                            </div>
-                          </div>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
+                <>
+                  <div className="mb-1.5 flex items-center justify-between font-mono text-[9px] tracking-[0.14em] text-[#71695f] uppercase">
+                    <span>Airshed Focus</span>
+                    {selectedCity ? (
+                      <button
+                        type="button"
+                        onClick={handleResetPakistan}
+                        className="cursor-pointer text-[#ff7a45] underline decoration-[#ff6a32]/40 underline-offset-2"
+                      >
+                        All Pakistan
+                      </button>
+                    ) : (
+                      <span>Nearby (120km)</span>
+                    )}
+                  </div>
+
+                  <SidebarCityMenu
+                    selectedCityId={selectedCityId}
+                    cityCounts={filteredCityCounts}
+                    onSelectCity={handleSelectCity}
+                  />
+
+                  {/* Top Clustered Fires */}
+                  <div className="mt-5 mb-1 flex items-center justify-between border-t border-[rgba(241,226,207,0.1)] pt-4 font-mono text-[9px] tracking-[0.14em] text-[#71695f] uppercase">
+                    <span>Clustered Fire Events</span>
+                    <span>Total FRP</span>
+                  </div>
+                  <p className="mb-2 font-mono text-[8px] tracking-[0.08em] text-[#8d877f]">
+                    Click any fire for Hazard Index &amp; 12–24h spread forecast
+                  </p>
+
+                  {feedStatus === "loading" && !topClusters.length ? (
+                    <p className="py-4 font-mono text-[10px] text-[#8d877f]">
+                      Clustering live VIIRS detections…
+                    </p>
+                  ) : topClusters.length === 0 ? (
+                    <div className="space-y-2 py-4 font-mono text-[10px] text-[#8d877f]">
+                      <p>
+                        {timeMode === "active"
+                          ? `No active VIIRS fires detected within the last ${hoursBefore}h.`
+                          : "No clustered VIIRS fire events in this date range."}
+                      </p>
+                      {timeMode === "active" &&
+                        latestPassAgeHours !== null &&
+                        latestPassAgeHours > hoursBefore &&
+                        latestPassAgeHours <= 24 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setHoursBefore(
+                                Math.min(24, Math.ceil(latestPassAgeHours + 0.5)),
+                              )
+                            }
+                            className="cursor-pointer border border-[#ff6a32]/50 bg-[#ff6a32]/15 px-2.5 py-1 text-[9px] font-semibold tracking-[0.1em] text-[#fdba74] uppercase transition-colors hover:bg-[#ff6a32] hover:text-white"
+                          >
+                            Latest pass {latestPassAgeHours.toFixed(1)}h ago &rarr;
+                            Expand to{" "}
+                            {Math.min(24, Math.ceil(latestPassAgeHours + 0.5))}h
+                          </button>
+                        )}
+                    </div>
+                  ) : (
+                    <ul className="divide-y divide-[rgba(241,226,207,0.08)]">
+                      {topClusters.map((cluster) => {
+                        const isSelected = cluster.id === selectedClusterId;
+                        const dotColor = clusterColors[cluster.id] ?? "#ff6a32";
+                        return (
+                          <li key={cluster.id}>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectCluster(cluster)}
+                              className={`flex w-full cursor-pointer items-center justify-between py-2.5 text-left transition-colors ${
+                                isSelected
+                                  ? "text-[#ff7a45]"
+                                  : "text-[#e6dfd5] hover:text-[#ff7a45]"
+                              }`}
+                            >
+                              <div className="min-w-0 pr-2">
+                                <div className="flex items-center gap-2 font-mono text-[11px]">
+                                  <span
+                                    className="inline-block h-2 w-2 shrink-0 rounded-full"
+                                    style={{ backgroundColor: dotColor }}
+                                  />
+                                  <span className="truncate">
+                                    {cluster.distanceKm} km{" "}
+                                    {cluster.nearestCityName}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 truncate font-mono text-[9px] text-[#8d877f]">
+                                  {cluster.fireType.replace("_", "/")} &middot;{" "}
+                                  {cluster.detectionCount} det &middot;{" "}
+                                  {cluster.areaKm2.toFixed(2)} km&sup2;
+                                  {cluster.durationHours > 0
+                                    ? ` · ${cluster.durationHours}h`
+                                    : ""}
+                                </div>
+                              </div>
+                              <div className="shrink-0 text-right font-mono">
+                                <div className="text-[11px] font-semibold text-[#ff6a32]">
+                                  {cluster.frpSum.toFixed(1)} MW
+                                </div>
+                                <div className="text-[8px] tracking-wider text-[#71695f] uppercase">
+                                  Inspect &rarr;
+                                </div>
+                              </div>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </>
               )}
             </div>
 
             <div className="flex items-center justify-between border-t border-[rgba(241,226,207,0.1)] bg-[#191715] px-4 py-2.5 font-mono text-[9px] tracking-[0.12em] text-[#8d877f] uppercase">
               <span>
-                {feedData?.totalDetections
-                  ? `${feedData.totalDetections} VIIRS PIXELS`
+                {timeFilteredHotspots.length
+                  ? `${timeFilteredHotspots.length} VIIRS PIXELS`
                   : "VIIRS 375M ONLY"}
               </span>
-              <span className="text-[#3fb68b]">
-                {feedData?.trackerSource === "fire-watch-api"
-                  ? "TRACKER API"
-                  : "1.5KM / 36H CLUSTER"}
-              </span>
+              <span className="text-[#3fb68b]">AUTO-SYNC 30M</span>
             </div>
           </aside>
         </section>

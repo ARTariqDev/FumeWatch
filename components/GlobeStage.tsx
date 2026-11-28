@@ -10,6 +10,7 @@ import {
 import gsap from "gsap";
 import type mapboxgl from "mapbox-gl";
 import type { ClusteredFire, ViirsHotspot } from "@/lib/firms-viirs";
+import type { PredictionGeoJson } from "@/lib/fire-models";
 import { PAKISTAN_BOUNDARY_GEOJSON } from "@/lib/pakistan-geo";
 import { PREVIEW_HOTSPOTS_GEOJSON } from "@/lib/preview-hotspots";
 
@@ -106,6 +107,9 @@ interface GlobeStageProps {
   showLiveHotspots: boolean;
   clusters: ClusteredFire[];
   hotspots: ViirsHotspot[];
+  clusterColors?: Record<string, string>;
+  hotspotColors?: Record<string, string>;
+  predictionGeoJson?: PredictionGeoJson | null;
   selectedCityId: string | null;
   selectedClusterId: string | null;
   onSelectCity: (city: PakistanCity) => void;
@@ -293,7 +297,10 @@ function buildCitiesGeoJson() {
   };
 }
 
-function buildClustersPointsGeoJson(clusters: ClusteredFire[]) {
+function buildClustersPointsGeoJson(
+  clusters: ClusteredFire[],
+  colorMap?: Record<string, string>,
+) {
   return {
     type: "FeatureCollection" as const,
     features: clusters.map((c) => ({
@@ -313,12 +320,16 @@ function buildClustersPointsGeoJson(clusters: ClusteredFire[]) {
         durationHours: c.durationHours,
         nearestCityName: c.nearestCityName,
         distanceKm: c.distanceKm,
+        color: colorMap?.[c.id] ?? "#ff6a32",
       },
     })),
   };
 }
 
-function buildClustersFootprintsGeoJson(clusters: ClusteredFire[]) {
+function buildClustersFootprintsGeoJson(
+  clusters: ClusteredFire[],
+  colorMap?: Record<string, string>,
+) {
   return {
     type: "FeatureCollection" as const,
     features: clusters.map((c) => ({
@@ -329,6 +340,7 @@ function buildClustersFootprintsGeoJson(clusters: ClusteredFire[]) {
         fireNumber: c.fireNumber,
         frpSum: c.frpSum,
         detectionCount: c.detectionCount,
+        color: colorMap?.[c.id] ?? "#ff6a32",
       },
     })),
   };
@@ -336,7 +348,52 @@ function buildClustersFootprintsGeoJson(clusters: ClusteredFire[]) {
 
 const EMPTY_FC = { type: "FeatureCollection" as const, features: [] };
 
-function buildHotspotsGeoJson(hotspots: ViirsHotspot[]) {
+const CITY_REGION_RADIUS_KM = 120;
+
+function buildSelectedCityRegionGeoJson(
+  cityId: string | null,
+  radiusKm = CITY_REGION_RADIUS_KM,
+) {
+  if (!cityId) return EMPTY_FC;
+  const city = PAKISTAN_CITIES.find((c) => c.id === cityId);
+  if (!city) return EMPTY_FC;
+
+  const steps = 72;
+  const earthRadiusKm = 6371.0088;
+  const latR = (radiusKm / earthRadiusKm) * (180 / Math.PI);
+  const cosLat = Math.max(0.2, Math.cos((city.lat * Math.PI) / 180));
+  const lonR = latR / cosLat;
+  const ring: number[][] = [];
+  for (let i = 0; i <= steps; i++) {
+    const theta = (i * 2 * Math.PI) / steps;
+    ring.push([
+      Number((city.lng + lonR * Math.cos(theta)).toFixed(5)),
+      Number((city.lat + latR * Math.sin(theta)).toFixed(5)),
+    ]);
+  }
+
+  return {
+    type: "FeatureCollection" as const,
+    features: [
+      {
+        type: "Feature" as const,
+        geometry: {
+          type: "Polygon" as const,
+          coordinates: [ring],
+        },
+        properties: {
+          id: city.id,
+          name: city.name,
+        },
+      },
+    ],
+  };
+}
+
+function buildHotspotsGeoJson(
+  hotspots: ViirsHotspot[],
+  colorMap?: Record<string, string>,
+) {
   return {
     type: "FeatureCollection" as const,
     features: hotspots.map((h) => ({
@@ -355,6 +412,7 @@ function buildHotspotsGeoJson(hotspots: ViirsHotspot[]) {
         nearestCityName: h.nearestCityName,
         distanceKm: h.distanceKm,
         brightTi4: h.brightTi4 ?? 0,
+        color: colorMap?.[h.id] ?? "#ff6a32",
       },
     })),
   };
@@ -375,6 +433,9 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       showLiveHotspots,
       clusters,
       hotspots,
+      clusterColors,
+      hotspotColors,
+      predictionGeoJson,
       selectedCityId,
       selectedClusterId,
       onSelectCity,
@@ -408,7 +469,17 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
 
     const clustersRef = useRef<ClusteredFire[]>(clusters);
     const hotspotsRef = useRef<ViirsHotspot[]>(hotspots);
+    const clusterColorsRef = useRef<Record<string, string> | undefined>(
+      clusterColors,
+    );
+    const hotspotColorsRef = useRef<Record<string, string> | undefined>(
+      hotspotColors,
+    );
     const showLiveRef = useRef<boolean>(showLiveHotspots);
+    const selectedCityIdRef = useRef<string | null>(selectedCityId);
+    const predictionGeoJsonRef = useRef<PredictionGeoJson | null | undefined>(
+      predictionGeoJson,
+    );
     const onSelectCityRef = useRef(onSelectCity);
     const onSelectClusterRef = useRef(onSelectCluster);
 
@@ -418,7 +489,11 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
     useEffect(() => {
       clustersRef.current = clusters;
       hotspotsRef.current = hotspots;
+      clusterColorsRef.current = clusterColors;
+      hotspotColorsRef.current = hotspotColors;
       showLiveRef.current = showLiveHotspots;
+      selectedCityIdRef.current = selectedCityId;
+      predictionGeoJsonRef.current = predictionGeoJson;
       const map = mapRef.current;
       if (!map || !map.isStyleLoaded()) return;
 
@@ -428,7 +503,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       if (rawSource) {
         rawSource.setData(
           showLiveHotspots
-            ? buildHotspotsGeoJson(hotspots)
+            ? buildHotspotsGeoJson(hotspots, hotspotColors)
             : PREVIEW_HOTSPOTS_GEOJSON,
         );
       }
@@ -438,7 +513,9 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
         | undefined;
       if (clusterPtSource) {
         clusterPtSource.setData(
-          showLiveHotspots ? buildClustersPointsGeoJson(clusters) : EMPTY_FC,
+          showLiveHotspots
+            ? buildClustersPointsGeoJson(clusters, clusterColors)
+            : EMPTY_FC,
         );
       }
 
@@ -448,7 +525,31 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       if (footprintSource) {
         footprintSource.setData(
           showLiveHotspots
-            ? buildClustersFootprintsGeoJson(clusters)
+            ? buildClustersFootprintsGeoJson(clusters, clusterColors)
+            : EMPTY_FC,
+        );
+      }
+
+      const cityRegionSource = map.getSource("selected-city-region") as
+        | mapboxgl.GeoJSONSource
+        | undefined;
+      if (cityRegionSource) {
+        cityRegionSource.setData(
+          showLiveHotspots
+            ? buildSelectedCityRegionGeoJson(selectedCityId)
+            : EMPTY_FC,
+        );
+      }
+
+      const predSource = map.getSource("viirs-prediction") as
+        | mapboxgl.GeoJSONSource
+        | undefined;
+      if (predSource) {
+        predSource.setData(
+          showLiveHotspots && predictionGeoJson?.features?.length
+            ? (predictionGeoJson as unknown as Parameters<
+                mapboxgl.GeoJSONSource["setData"]
+              >[0])
             : EMPTY_FC,
         );
       }
@@ -457,8 +558,15 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       for (const layerId of [
         "pakistan-boundary-fill",
         "pakistan-boundary-line",
+        "selected-city-region-fill",
+        "selected-city-region-line",
         "viirs-footprints-fill",
         "viirs-footprints-line",
+        "pred-uncertainty-outer-fill",
+        "pred-uncertainty-outer-line",
+        "pred-growth-zone-fill",
+        "pred-predicted-footprint-line",
+        "pred-current-footprint-line",
         "viirs-clusters-glow",
         "viirs-clusters-core",
         "viirs-selected-ring",
@@ -479,7 +587,15 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       if (map.getLayer("viirs-hotspots-core")) {
         map.setLayerZoomRange("viirs-hotspots-core", 0, 24);
       }
-    }, [clusters, hotspots, showLiveHotspots]);
+    }, [
+      clusters,
+      hotspots,
+      clusterColors,
+      hotspotColors,
+      predictionGeoJson,
+      selectedCityId,
+      showLiveHotspots,
+    ]);
 
     useEffect(() => {
       onSelectCityRef.current = onSelectCity;
@@ -703,6 +819,48 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                 });
               }
 
+              // Highlighted 120 km airshed region for the currently selected city
+              if (!map.getSource("selected-city-region")) {
+                map.addSource("selected-city-region", {
+                  type: "geojson",
+                  data: showLiveRef.current
+                    ? buildSelectedCityRegionGeoJson(selectedCityIdRef.current)
+                    : EMPTY_FC,
+                });
+              }
+
+              if (!map.getLayer("selected-city-region-fill")) {
+                map.addLayer({
+                  id: "selected-city-region-fill",
+                  type: "fill",
+                  source: "selected-city-region",
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
+                  paint: {
+                    "fill-color": "#ff6a32",
+                    "fill-opacity": 0.14,
+                  },
+                });
+              }
+
+              if (!map.getLayer("selected-city-region-line")) {
+                map.addLayer({
+                  id: "selected-city-region-line",
+                  type: "line",
+                  source: "selected-city-region",
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
+                  paint: {
+                    "line-color": "#fdba74",
+                    "line-width": 1.8,
+                    "line-opacity": 0.88,
+                    "line-dasharray": [4, 2],
+                  },
+                });
+              }
+
               // Reference cities layer (subtle rings — basemap already provides crisp city names)
               if (!map.getSource("pakistan-cities")) {
                 map.addSource("pakistan-cities", {
@@ -739,7 +897,10 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                 map.addSource("viirs-footprints", {
                   type: "geojson",
                   data: showLiveRef.current
-                    ? buildClustersFootprintsGeoJson(clustersRef.current)
+                    ? buildClustersFootprintsGeoJson(
+                        clustersRef.current,
+                        clusterColorsRef.current,
+                      )
                     : EMPTY_FC,
                 });
               }
@@ -754,7 +915,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                     visibility: showLiveRef.current ? "visible" : "none",
                   },
                   paint: {
-                    "fill-color": "#ff6a32",
+                    "fill-color": ["coalesce", ["get", "color"], "#ff6a32"],
                     "fill-opacity": 0.16,
                   },
                 });
@@ -770,19 +931,118 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                     visibility: showLiveRef.current ? "visible" : "none",
                   },
                   paint: {
-                    "line-color": "#fb923c",
+                    "line-color": ["coalesce", ["get", "color"], "#fb923c"],
                     "line-width": 1.3,
-                    "line-opacity": 0.75,
+                    "line-opacity": 0.78,
                   },
                 });
               }
 
-              // Clustered Fire Enclosures (one translucent circle grouping constituent VIIRS hotspots — no numeric badges)
+              // 12–24h Prediction Polygons (Model 1/2/3 output: current, predicted, growth_zone, 90% uncertainty_outer)
+              if (!map.getSource("viirs-prediction")) {
+                map.addSource("viirs-prediction", {
+                  type: "geojson",
+                  data:
+                    showLiveRef.current &&
+                    predictionGeoJsonRef.current?.features?.length
+                      ? (predictionGeoJsonRef.current as unknown as mapboxgl.GeoJSONSourceSpecification["data"])
+                      : EMPTY_FC,
+                });
+              }
+
+              if (!map.getLayer("pred-uncertainty-outer-fill")) {
+                map.addLayer({
+                  id: "pred-uncertainty-outer-fill",
+                  type: "fill",
+                  source: "viirs-prediction",
+                  filter: ["==", ["get", "role"], "uncertainty_outer"],
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
+                  paint: {
+                    "fill-color": "#fbbf24",
+                    "fill-opacity": 0.1,
+                  },
+                });
+              }
+
+              if (!map.getLayer("pred-uncertainty-outer-line")) {
+                map.addLayer({
+                  id: "pred-uncertainty-outer-line",
+                  type: "line",
+                  source: "viirs-prediction",
+                  filter: ["==", ["get", "role"], "uncertainty_outer"],
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
+                  paint: {
+                    "line-color": "#fde047",
+                    "line-width": 1.4,
+                    "line-opacity": 0.72,
+                    "line-dasharray": [3, 3],
+                  },
+                });
+              }
+
+              if (!map.getLayer("pred-growth-zone-fill")) {
+                map.addLayer({
+                  id: "pred-growth-zone-fill",
+                  type: "fill",
+                  source: "viirs-prediction",
+                  filter: ["==", ["get", "role"], "growth_zone"],
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
+                  paint: {
+                    "fill-color": "#ff6a32",
+                    "fill-opacity": 0.28,
+                  },
+                });
+              }
+
+              if (!map.getLayer("pred-predicted-footprint-line")) {
+                map.addLayer({
+                  id: "pred-predicted-footprint-line",
+                  type: "line",
+                  source: "viirs-prediction",
+                  filter: ["==", ["get", "role"], "predicted_footprint"],
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
+                  paint: {
+                    "line-color": "#fde047",
+                    "line-width": 2.2,
+                    "line-opacity": 0.95,
+                  },
+                });
+              }
+
+              if (!map.getLayer("pred-current-footprint-line")) {
+                map.addLayer({
+                  id: "pred-current-footprint-line",
+                  type: "line",
+                  source: "viirs-prediction",
+                  filter: ["==", ["get", "role"], "current_footprint"],
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
+                  paint: {
+                    "line-color": "#ffffff",
+                    "line-width": 1.5,
+                    "line-opacity": 0.9,
+                  },
+                });
+              }
+
+              // Clustered Fire Enclosures (one translucent circle grouping constituent VIIRS hotspots — color-coded by time interval)
               if (!map.getSource("viirs-clusters")) {
                 map.addSource("viirs-clusters", {
                   type: "geojson",
                   data: showLiveRef.current
-                    ? buildClustersPointsGeoJson(clustersRef.current)
+                    ? buildClustersPointsGeoJson(
+                        clustersRef.current,
+                        clusterColorsRef.current,
+                      )
                     : EMPTY_FC,
                 });
               }
@@ -809,19 +1069,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                       20,
                       42,
                     ],
-                    "circle-color": [
-                      "interpolate",
-                      ["linear"],
-                      ["get", "frpSum"],
-                      0,
-                      "#991b1b",
-                      25,
-                      "#ea580c",
-                      100,
-                      "#ff6a32",
-                      300,
-                      "#fb923c",
-                    ],
+                    "circle-color": ["coalesce", ["get", "color"], "#ff6a32"],
                     "circle-opacity": 0.28,
                     "circle-blur": 0.85,
                   },
@@ -870,34 +1118,15 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                         34,
                       ],
                     ],
-                    "circle-color": [
-                      "interpolate",
-                      ["linear"],
-                      ["get", "frpSum"],
-                      0,
-                      "rgba(127, 29, 29, 0.22)",
-                      25,
-                      "rgba(234, 88, 12, 0.20)",
-                      100,
-                      "rgba(255, 106, 50, 0.22)",
-                      300,
-                      "rgba(253, 186, 116, 0.24)",
-                    ],
+                    "circle-color": ["coalesce", ["get", "color"], "#ff6a32"],
+                    "circle-opacity": 0.2,
                     "circle-stroke-color": [
-                      "interpolate",
-                      ["linear"],
-                      ["get", "frpSum"],
-                      0,
-                      "#ea580c",
-                      30,
+                      "coalesce",
+                      ["get", "color"],
                       "#ff6a32",
-                      120,
-                      "#fb923c",
-                      300,
-                      "#fdba74",
                     ],
-                    "circle-stroke-width": 1.35,
-                    "circle-stroke-opacity": 0.88,
+                    "circle-stroke-width": 1.5,
+                    "circle-stroke-opacity": 0.92,
                   },
                 });
               }
@@ -907,7 +1136,10 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                 map.addSource("viirs-hotspots", {
                   type: "geojson",
                   data: showLiveRef.current
-                    ? buildHotspotsGeoJson(hotspotsRef.current)
+                    ? buildHotspotsGeoJson(
+                        hotspotsRef.current,
+                        hotspotColorsRef.current,
+                      )
                     : PREVIEW_HOTSPOTS_GEOJSON,
                 });
               }
@@ -968,19 +1200,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                       10,
                       3.6,
                     ],
-                    "circle-color": [
-                      "interpolate",
-                      ["linear"],
-                      ["get", "frp"],
-                      0,
-                      "#ff6a32",
-                      20,
-                      "#fb923c",
-                      80,
-                      "#fdba74",
-                      200,
-                      "#fff1c9",
-                    ],
+                    "circle-color": ["coalesce", ["get", "color"], "#ff6a32"],
                     "circle-opacity": 0.94,
                     "circle-stroke-color": "#0b0b0a",
                     "circle-stroke-width": 0.5,
@@ -1316,7 +1536,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
           if (initialCity) {
             targetLng = initialCity.lng;
             targetLat = initialCity.lat;
-            targetZoom = initialCity.zoom;
+            targetZoom = Math.min(initialCity.zoom, 7.3);
           } else {
             const framed = map.cameraForBounds(PAKISTAN_BOUNDS, {
               padding: appPad,
@@ -1402,7 +1622,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
           const pad = getAppPadding(drawerOpen);
           map.easeTo({
             center: [city.lng, city.lat],
-            zoom: city.zoom,
+            zoom: Math.min(city.zoom, 7.3),
             pitch: viewModeRef.current === "3d" ? 50 : 0,
             bearing: viewModeRef.current === "3d" ? -14 : 0,
             padding: pad,

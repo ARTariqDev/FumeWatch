@@ -3,9 +3,10 @@ import {
   haversineKm,
   trackViirsFires,
   type ClusteredFire,
+  type ContextDetection,
 } from "./fire-tracker";
 
-export type { ClusteredFire };
+export type { ClusteredFire, ContextDetection };
 
 export interface ViirsHotspot {
   id: string;
@@ -31,6 +32,8 @@ export interface ViirsHotspotsPayload {
   trackerSource: "fire-watch-api" | "local-spatiotemporal";
   satellites: string[];
   dayRange: number;
+  startDate: string | null;
+  endDate: string | null;
   fetchedAt: string;
   latestPassUtc: string | null;
   totalFires: number;
@@ -41,6 +44,15 @@ export interface ViirsHotspotsPayload {
   cityCounts: Record<string, number>;
   clusters: ClusteredFire[];
   hotspots: ViirsHotspot[];
+  contextDetections: ContextDetection[];
+}
+
+export interface FetchViirsOptions {
+  days?: number;
+  startDate?: string | null;
+  endDate?: string | null;
+  startTime?: string | null;
+  endTime?: string | null;
 }
 
 const FIRMS_AREA_API = "https://firms.modaps.eosdis.nasa.gov/api/area/csv";
@@ -210,8 +222,10 @@ async function fetchSingleViirsFeed(
   sourceId: string,
   label: string,
   dayRange: number,
+  startDate?: string | null,
 ): Promise<ViirsHotspot[]> {
-  const url = `${FIRMS_AREA_API}/${mapKey}/${sourceId}/${PAKISTAN_BBOX}/${dayRange}`;
+  const dateSegment = startDate ? `/${startDate}` : "";
+  const url = `${FIRMS_AREA_API}/${mapKey}/${sourceId}/${PAKISTAN_BBOX}/${dayRange}${dateSegment}`;
   const response = await fetch(url, {
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     cache: "no-store",
@@ -229,19 +243,68 @@ async function fetchSingleViirsFeed(
   return parseViirsCsv(text, label);
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
 export async function fetchPakistanViirsHotspots(
-  rawDays = 2,
+  options: number | FetchViirsOptions = 2,
 ): Promise<ViirsHotspotsPayload> {
   const mapKey = process.env.FIRMS_MAP_KEY?.trim();
   if (!mapKey) {
     throw new Error("FIRMS_MAP_KEY is not configured in .env.local");
   }
 
-  const dayRange = Math.min(5, Math.max(1, Math.round(rawDays)));
+  const opts: FetchViirsOptions =
+    typeof options === "number" ? { days: options } : options;
+
+  let startDate =
+    opts.startDate && ISO_DATE_RE.test(opts.startDate) ? opts.startDate : null;
+  let endDate =
+    opts.endDate && ISO_DATE_RE.test(opts.endDate) ? opts.endDate : null;
+  let startTime =
+    opts.startTime && TIME_HHMM_RE.test(opts.startTime)
+      ? opts.startTime
+      : "00:00";
+  let endTime =
+    opts.endTime && TIME_HHMM_RE.test(opts.endTime) ? opts.endTime : "23:59";
+
+  if (startDate && !endDate) endDate = startDate;
+  if (endDate && !startDate) startDate = endDate;
+
+  let rangeStartMs: number | null = null;
+  let rangeEndMs: number | null = null;
+  let firmsStartDate: string | null = null;
+  let dayRange = Math.min(10, Math.max(1, Math.round(opts.days ?? 2)));
+
+  if (startDate && endDate) {
+    // Interpret picker date/time in Pakistan Standard Time (UTC+05:00)
+    let sMs = Date.parse(`${startDate}T${startTime}:00+05:00`);
+    let eMs = Date.parse(`${endDate}T${endTime}:59+05:00`);
+    if (Number.isFinite(sMs) && Number.isFinite(eMs)) {
+      if (sMs > eMs) {
+        [sMs, eMs] = [eMs, sMs];
+        [startDate, endDate] = [endDate, startDate];
+        [startTime, endTime] = [endTime, startTime];
+      }
+      rangeStartMs = sMs;
+      rangeEndMs = eMs;
+      // Compute UTC dates needed from NASA FIRMS (covers PKT midnight offset)
+      const utcStartDay = new Date(sMs).toISOString().slice(0, 10);
+      const utcEndDay = new Date(eMs).toISOString().slice(0, 10);
+      firmsStartDate = utcStartDay;
+      const spanDays =
+        Math.round(
+          (Date.parse(`${utcEndDay}T00:00:00Z`) -
+            Date.parse(`${utcStartDay}T00:00:00Z`)) /
+            86400000,
+        ) + 1;
+      dayRange = Math.min(10, Math.max(1, spanDays));
+    }
+  }
 
   const settled = await Promise.allSettled(
     VIIRS_SOURCES.map((src) =>
-      fetchSingleViirsFeed(mapKey, src.id, src.label, dayRange),
+      fetchSingleViirsFeed(mapKey, src.id, src.label, dayRange, firmsStartDate),
     ),
   );
 
@@ -267,6 +330,8 @@ export async function fetchPakistanViirsHotspots(
   // Deduplicate overlapping VIIRS detections (grid cell ~0.005 deg + 1h bucket), keeping highest FRP
   const deduped = new Map<string, ViirsHotspot>();
   for (const item of combined) {
+    if (rangeStartMs !== null && item.acquiredMs < rangeStartMs) continue;
+    if (rangeEndMs !== null && item.acquiredMs > rangeEndMs) continue;
     const hourBucket = Math.floor(item.acquiredMs / 3600000);
     const key = `${Math.round(item.lat * 200)}:${Math.round(item.lng * 200)}:${hourBucket}`;
     const existing = deduped.get(key);
@@ -286,7 +351,8 @@ export async function fetchPakistanViirsHotspots(
   let totalFrp = 0;
 
   // Cluster raw VIIRS pixels into tracked fire events (same approach as modis-viirs)
-  const { trackerSource, clusters } = await trackViirsFires(hotspots);
+  const { trackerSource, clusters, contextDetections } =
+    await trackViirsFires(hotspots);
 
   const cityCounts: Record<string, number> = {};
   for (const city of REFERENCE_CITIES) {
@@ -316,6 +382,8 @@ export async function fetchPakistanViirsHotspots(
     trackerSource,
     satellites,
     dayRange,
+    startDate,
+    endDate,
     fetchedAt: new Date().toISOString(),
     latestPassUtc: Number.isFinite(latestMs)
       ? new Date(latestMs).toISOString()
@@ -328,5 +396,6 @@ export async function fetchPakistanViirsHotspots(
     cityCounts,
     clusters,
     hotspots,
+    contextDetections,
   };
 }

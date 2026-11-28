@@ -1,5 +1,71 @@
 import type { ViirsHotspot } from "./firms-viirs";
 
+export interface LandCoverMix {
+  forest: number;
+  shrub_grass: number;
+  crop: number;
+  urban: number;
+  bare_other: number;
+  water: number;
+}
+
+export interface ContextDetection {
+  lat: number;
+  lon: number;
+  pass_id: number;
+}
+
+export interface BackendFireSummary {
+  fire_final: number | string;
+  lat: number;
+  lon: number;
+  n_det: number;
+  n_passes: number;
+  first_pass?: number;
+  last_pass?: number;
+  first_detection_utc?: string;
+  last_detection_utc?: string;
+  duration_h?: number;
+  area_km2?: number;
+  frp_sum?: number;
+  lc_forest?: number;
+  lc_shrub_grass?: number;
+  lc_crop?: number;
+  lc_urban?: number;
+  lc_bare_other?: number;
+  lc_water?: number;
+  fire_type?: string;
+  province?: string;
+  satellites?: string[];
+  max_gap_passes?: number;
+  merges_in?: number;
+  [key: string]: unknown;
+}
+
+export interface BackendFireDetection {
+  lat?: number;
+  latitude?: number;
+  lon?: number;
+  longitude?: number;
+  frp?: number;
+  pass_id?: number;
+  satellite_id?: string;
+  sat?: string;
+  satellite?: string;
+  instrument?: string;
+  acq_date?: string;
+  acq_time?: number | string;
+  acq_datetime_utc?: string;
+  confidence?: string;
+  daynight?: string;
+  [key: string]: unknown;
+}
+
+export interface BackendFireEvent {
+  fire: BackendFireSummary;
+  detections: BackendFireDetection[];
+}
+
 export interface ClusteredFire {
   id: string;
   fireNumber: number;
@@ -14,6 +80,9 @@ export interface ClusteredFire {
   firstDetectionUtc: string;
   lastDetectionUtc: string;
   satellites: string[];
+  fireType: string;
+  province: string;
+  landCover: LandCoverMix;
   nearestCityId: string;
   nearestCityName: string;
   distanceKm: number;
@@ -21,11 +90,13 @@ export interface ClusteredFire {
     type: "Polygon";
     coordinates: number[][][];
   };
+  rawFireEvent: BackendFireEvent;
 }
 
 export interface TrackingResult {
   trackerSource: "fire-watch-api" | "local-spatiotemporal";
   clusters: ClusteredFire[];
+  contextDetections: ContextDetection[];
 }
 
 const EARTH_RADIUS_KM = 6371.0088;
@@ -201,6 +272,76 @@ export function clusterViirsLocally(
       ((c.lastMs - c.firstMs) / (3600 * 1000)).toFixed(1),
     );
     const nearest = findNearestCity(lat, lng);
+    const sortedPasses = [...passBuckets].sort((a, b) => a - b);
+    const firstPass = sortedPasses[0] ?? 0;
+    const lastPass = sortedPasses[sortedPasses.length - 1] ?? firstPass;
+    const firstIso = new Date(c.firstMs).toISOString();
+    const lastIso = new Date(c.lastMs).toISOString();
+    const sats = [...satSet];
+
+    const rawDetections: BackendFireDetection[] = c.items.map((item) => {
+      const satId =
+        item.satellite === "Suomi-NPP"
+          ? "VIIRS_SNPP"
+          : item.satellite === "NOAA-21"
+            ? "VIIRS_NOAA21"
+            : "VIIRS_NOAA20";
+      return {
+        latitude: item.lat,
+        longitude: item.lng,
+        lat: item.lat,
+        lon: item.lng,
+        acq_date: item.acqDate,
+        acq_time: Number(item.acqTime.replace(/[:\sA-Z]/g, "")) || 0,
+        acq_datetime_utc: item.acquiredUtc,
+        frp: item.frp,
+        confidence: item.confidence === "high" ? "h" : "n",
+        daynight: item.daynight,
+        satellite:
+          item.satellite === "Suomi-NPP"
+            ? "N"
+            : item.satellite === "NOAA-21"
+              ? "N21"
+              : "N20",
+        satellite_id: satId,
+        sat: satId,
+        instrument: "VIIRS",
+        pass_id: Math.floor(item.acquiredMs / TWELVE_HOURS_MS),
+        fire_final: idx + 1,
+        fire_id_at_detection: idx + 1,
+      };
+    });
+
+    const rawFireEvent: BackendFireEvent = {
+      fire: {
+        fire_final: idx + 1,
+        lat,
+        lon: lng,
+        n_det: c.items.length,
+        n_passes: Math.max(1, passBuckets.size),
+        first_pass: firstPass,
+        last_pass: lastPass,
+        first_detection_utc: firstIso,
+        last_detection_utc: lastIso,
+        duration_h: durationHours,
+        area_km2: areaKm2,
+        frp_sum: Number(c.frpSum.toFixed(1)),
+        lc_forest: 0,
+        lc_shrub_grass: 0,
+        lc_crop: 0,
+        lc_urban: 0,
+        lc_bare_other: 0,
+        lc_water: 0,
+        fire_type: "other",
+        province: "Pakistan",
+        satellites: rawDetections
+          .map((d) => d.satellite_id)
+          .filter((v, i, arr): v is string => Boolean(v) && arr.indexOf(v) === i),
+        max_gap_passes: 0,
+        merges_in: 0,
+      },
+      detections: rawDetections,
+    };
 
     return {
       id: `fire_${Math.round(lat * 100)}_${Math.round(lng * 100)}_${idx + 1}`,
@@ -213,13 +354,24 @@ export function clusterViirsLocally(
       peakFrp: Number(c.peakFrp.toFixed(1)),
       areaKm2,
       durationHours,
-      firstDetectionUtc: new Date(c.firstMs).toISOString(),
-      lastDetectionUtc: new Date(c.lastMs).toISOString(),
-      satellites: [...satSet],
+      firstDetectionUtc: firstIso,
+      lastDetectionUtc: lastIso,
+      satellites: sats,
+      fireType: "other",
+      province: "Pakistan",
+      landCover: {
+        forest: 0,
+        shrub_grass: 0,
+        crop: 0,
+        urban: 0,
+        bare_other: 0,
+        water: 0,
+      },
       nearestCityId: nearest.id,
       nearestCityName: nearest.name,
       distanceKm: nearest.distanceKm,
       footprint: createFootprintPolygon(lng, lat, radiusKm),
+      rawFireEvent,
     };
   });
 
@@ -230,38 +382,36 @@ export function clusterViirsLocally(
   return results.map((item, i) => ({ ...item, fireNumber: i + 1 }));
 }
 
-interface BackendFireEvent {
-  fire?: {
-    fire_final?: number | string;
-    lat?: number;
-    lon?: number;
-    n_det?: number;
-    n_passes?: number;
-    first_detection_utc?: string;
-    last_detection_utc?: string;
-    duration_h?: number;
-    area_km2?: number;
-    frp_sum?: number;
-    satellites?: string[];
-  };
-  detections?: Array<{
-    frp?: number;
-    lat?: number;
-    latitude?: number;
-    lon?: number;
-    longitude?: number;
-  }>;
+function extractContextDetections(
+  clusters: ClusteredFire[],
+): ContextDetection[] {
+  const ctx: ContextDetection[] = [];
+  for (const c of clusters) {
+    for (const d of c.rawFireEvent?.detections ?? []) {
+      const lat = Number(d.lat ?? d.latitude);
+      const lon = Number(d.lon ?? d.longitude);
+      const passId = Number(d.pass_id);
+      if (Number.isFinite(lat) && Number.isFinite(lon) && Number.isFinite(passId)) {
+        ctx.push({ lat, lon, pass_id: passId });
+      }
+    }
+  }
+  return ctx;
 }
 
 /**
- * Primary modis-viirs clustering flow: sends VIIRS hotspots to FIRE_API_URL/track_fires,
+ * Primary modis-viirs clustering flow: sends VIIRS-only hotspots to FIRE_API_URL/track_fires,
  * falling back cleanly to the identical local spatiotemporal tracker if unreachable.
  */
 export async function trackViirsFires(
   hotspots: ViirsHotspot[],
 ): Promise<TrackingResult> {
   if (!hotspots.length) {
-    return { trackerSource: "local-spatiotemporal", clusters: [] };
+    return {
+      trackerSource: "local-spatiotemporal",
+      clusters: [],
+      contextDetections: [],
+    };
   }
 
   const apiBase = process.env.FIRE_API_URL?.trim()?.replace(/\/+$/, "");
@@ -335,6 +485,16 @@ export async function trackViirsFires(
               satellites: Array.isArray(f.satellites)
                 ? f.satellites
                 : ["VIIRS"],
+              fireType: String(f.fire_type || "other"),
+              province: String(f.province || "Pakistan"),
+              landCover: {
+                forest: Number(f.lc_forest) || 0,
+                shrub_grass: Number(f.lc_shrub_grass) || 0,
+                crop: Number(f.lc_crop) || 0,
+                urban: Number(f.lc_urban) || 0,
+                bare_other: Number(f.lc_bare_other) || 0,
+                water: Number(f.lc_water) || 0,
+              },
               nearestCityId: nearest.id,
               nearestCityName: nearest.name,
               distanceKm: nearest.distanceKm,
@@ -343,6 +503,10 @@ export async function trackViirsFires(
                 lat,
                 areaToRadiusKm(areaKm2),
               ),
+              rawFireEvent: {
+                fire: f,
+                detections: dets,
+              },
             });
           }
 
@@ -351,9 +515,11 @@ export async function trackViirsFires(
               (a, b) =>
                 b.frpSum - a.frpSum || b.detectionCount - a.detectionCount,
             );
+            const ranked = mapped.map((c, i) => ({ ...c, fireNumber: i + 1 }));
             return {
               trackerSource: "fire-watch-api",
-              clusters: mapped.map((c, i) => ({ ...c, fireNumber: i + 1 })),
+              clusters: ranked,
+              contextDetections: extractContextDetections(ranked),
             };
           }
         }
@@ -366,8 +532,10 @@ export async function trackViirsFires(
     }
   }
 
+  const localClusters = clusterViirsLocally(hotspots);
   return {
     trackerSource: "local-spatiotemporal",
-    clusters: clusterViirsLocally(hotspots),
+    clusters: localClusters,
+    contextDetections: extractContextDetections(localClusters),
   };
 }
