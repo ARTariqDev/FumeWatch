@@ -24,15 +24,15 @@ const LAND_COVER_ITEMS = [
 function ratingColor(rating: string | undefined): string {
   switch (rating) {
     case "Extreme":
-      return "bg-[#dc2626] text-white";
+      return "bg-[#c026d3] text-white";
     case "Very High":
-      return "bg-[#ea580c] text-white";
+      return "bg-[#ef4444] text-white";
     case "High":
-      return "bg-[#ff6a32] text-white";
+      return "bg-[#fb923c] text-white";
     case "Moderate":
-      return "bg-[#ca8a04] text-white";
+      return "bg-[#facc15] text-[#0b0b0a]";
     case "Low":
-      return "bg-[#15803d] text-white";
+      return "bg-[#22c55e] text-white";
     default:
       return "bg-[#2b2724] text-[#e6dfd5]";
   }
@@ -84,8 +84,8 @@ export function FireModelInspector({
   onClose,
   onRetry,
 }: FireModelInspectorProps) {
-  const hazard = models?.hazard ?? null;
-  const pred = models?.prediction ?? null;
+  const hazard = models?.hazard ?? cluster.hazard ?? null;
+  const pred = models?.prediction ?? cluster.prediction ?? null;
   const lcTotal = LAND_COVER_ITEMS.reduce(
     (sum, item) => sum + (cluster.landCover?.[item.key] || 0),
     0,
@@ -178,7 +178,7 @@ export function FireModelInspector({
       )}
 
       {/* Hazard Index (POST /calculate_hazard) */}
-      {!loading && hazard && (
+      {hazard && (
         <div className="border border-white/15 bg-[#121110] p-3">
           <div className="flex items-center justify-between">
             <span className="font-mono text-[9px] font-bold tracking-[0.14em] text-[#fdba74] uppercase">
@@ -262,7 +262,7 @@ export function FireModelInspector({
       )}
 
       {/* Three Prediction Models (12–24h Horizon) */}
-      {!loading && pred && (
+      {pred && (
         <div className="border border-[#ff6a32]/35 bg-[#121110] p-3">
           <div className="flex items-center justify-between gap-2">
             <span className="font-mono text-[9px] font-bold tracking-[0.14em] text-[#ff6a32] uppercase">

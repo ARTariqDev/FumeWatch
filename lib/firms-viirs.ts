@@ -5,6 +5,11 @@ import {
   type ClusteredFire,
   type ContextDetection,
 } from "./fire-tracker";
+import {
+  calculateHazardsForViirsClusters,
+  predictAllViirsClusters,
+  type PredictionGeoJson,
+} from "./fire-models";
 
 export type { ClusteredFire, ContextDetection };
 
@@ -45,6 +50,7 @@ export interface ViirsHotspotsPayload {
   clusters: ClusteredFire[];
   hotspots: ViirsHotspot[];
   contextDetections: ContextDetection[];
+  predictionGeoJson: PredictionGeoJson | null;
 }
 
 export interface FetchViirsOptions {
@@ -245,17 +251,62 @@ async function fetchSingleViirsFeed(
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const SERVER_CACHE_TTL_MS = 60 * 1000;
+
+const inFlightRequests = new Map<string, Promise<ViirsHotspotsPayload>>();
+const cachedResponses = new Map<
+  string,
+  { expiresAt: number; payload: ViirsHotspotsPayload }
+>();
 
 export async function fetchPakistanViirsHotspots(
-  options: number | FetchViirsOptions = 2,
+  options: number | (FetchViirsOptions & { bypassCache?: boolean }) = 2,
+): Promise<ViirsHotspotsPayload> {
+  const opts: FetchViirsOptions & { bypassCache?: boolean } =
+    typeof options === "number" ? { days: options } : options;
+
+  const cacheKey = [
+    opts.days ?? 2,
+    opts.startDate ?? "",
+    opts.startTime ?? "",
+    opts.endDate ?? "",
+    opts.endTime ?? "",
+  ].join("|");
+
+  if (!opts.bypassCache) {
+    const hit = cachedResponses.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      return hit.payload;
+    }
+    const pending = inFlightRequests.get(cacheKey);
+    if (pending) {
+      return pending;
+    }
+  }
+
+  const promise = fetchPakistanViirsHotspotsUncached(opts)
+    .then((payload) => {
+      cachedResponses.set(cacheKey, {
+        expiresAt: Date.now() + SERVER_CACHE_TTL_MS,
+        payload,
+      });
+      return payload;
+    })
+    .finally(() => {
+      inFlightRequests.delete(cacheKey);
+    });
+
+  inFlightRequests.set(cacheKey, promise);
+  return promise;
+}
+
+async function fetchPakistanViirsHotspotsUncached(
+  opts: FetchViirsOptions,
 ): Promise<ViirsHotspotsPayload> {
   const mapKey = process.env.FIRMS_MAP_KEY?.trim();
   if (!mapKey) {
     throw new Error("FIRMS_MAP_KEY is not configured in .env.local");
   }
-
-  const opts: FetchViirsOptions =
-    typeof options === "number" ? { days: options } : options;
 
   let startDate =
     opts.startDate && ISO_DATE_RE.test(opts.startDate) ? opts.startDate : null;
@@ -351,8 +402,31 @@ export async function fetchPakistanViirsHotspots(
   let totalFrp = 0;
 
   // Cluster raw VIIRS pixels into tracked fire events (same approach as modis-viirs)
-  const { trackerSource, clusters, contextDetections } =
+  const { trackerSource, clusters: rawClusters, contextDetections } =
     await trackViirsFires(hotspots);
+
+  // Run /predict_all first, then gentle concurrency=4 hazard batch so we never overwhelm Azure Container Apps
+  const { byId: predictionsById, geojson: predictionGeoJson } =
+    await predictAllViirsClusters(rawClusters, contextDetections, {
+      maxEvents: 60,
+      dataSource: "NRT",
+    });
+  const hazardsById = await calculateHazardsForViirsClusters(rawClusters, {
+    concurrency: 4,
+    maxPreload: 24,
+  });
+
+  const clusters: ClusteredFire[] = rawClusters.map((c) => {
+    const h = hazardsById[c.id] ?? null;
+    const p = predictionsById[c.id] ?? null;
+    return {
+      ...c,
+      hazardScore: h ? Math.round(h.hazard_score) : null,
+      hazardRating: h ? h.hazard_rating : null,
+      hazard: h,
+      prediction: p,
+    };
+  });
 
   const cityCounts: Record<string, number> = {};
   for (const city of REFERENCE_CITIES) {
@@ -397,5 +471,6 @@ export async function fetchPakistanViirsHotspots(
     clusters,
     hotspots,
     contextDetections,
+    predictionGeoJson,
   };
 }

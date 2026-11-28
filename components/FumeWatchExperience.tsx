@@ -6,7 +6,12 @@ import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import type { ClusteredFire, ViirsHotspotsPayload } from "@/lib/firms-viirs";
-import type { FireModelsResponse } from "@/lib/fire-models";
+import {
+  getHazardRatingColor,
+  HAZARD_RATING_LEGEND,
+  type FireModelsResponse,
+  type PredictionGeoJson,
+} from "@/lib/fire-models";
 import { isInsidePakistan } from "@/lib/pakistan-geo";
 import Button from "./Button";
 import { FireModelInspector } from "./FireModelInspector";
@@ -42,26 +47,6 @@ const CONTOUR_PATHS = Array.from({ length: 5 }, (_, index) => {
   return `M-60 ${160 + y} C70 ${110 + y} 105 ${225 + y} 224 ${180 + y} S365 ${88 + y} 498 ${144 + y} 615 ${215 + y} 744 ${160 + y} 872 ${84 + y} 1015 ${148 + y} 1134 ${232 + y} 1280 ${156 + y}`;
 });
 
-const ACTIVE_RECENCY_LEGEND = [
-  { label: "0–3H", color: "#fde047" },
-  { label: "3–6H", color: "#ff6a32" },
-  { label: "6–12H", color: "#ea580c" },
-  { label: "12–24H", color: "#dc2626" },
-] as const;
-
-const RANGE_DATE_PALETTE = [
-  "#38bdf8",
-  "#34d399",
-  "#a3e635",
-  "#fde047",
-  "#fb923c",
-  "#ff6a32",
-  "#f43f5e",
-  "#c084fc",
-  "#facc15",
-  "#fb7185",
-] as const;
-
 function toIsoDate(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
@@ -85,47 +70,27 @@ function defaultDateRange(): DateTimeRange {
   };
 }
 
-function formatPktHHMM(ms: number): string {
-  const pkt = new Date(ms + 5 * 3600000);
-  const hh = String(pkt.getUTCHours()).padStart(2, "0");
-  const mm = String(pkt.getUTCMinutes()).padStart(2, "0");
-  return `${hh}:${mm}`;
-}
-
-function getRecencyColor(ageHours: number): string {
-  if (ageHours <= 3) return "#fde047";
-  if (ageHours <= 6) return "#ff6a32";
-  if (ageHours <= 12) return "#ea580c";
-  return "#dc2626";
-}
-
 function parseUtcMs(iso: string | null | undefined): number | null {
   if (!iso) return null;
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? ms : null;
 }
 
-function formatShortDate(isoDate: string): string {
-  const ms = Date.parse(`${isoDate}T00:00:00Z`);
-  if (!Number.isFinite(ms)) return isoDate;
-  return new Date(ms).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    timeZone: "UTC",
-  });
-}
-
-function enumerateDates(start: string, end: string): string[] {
-  const startMs = Date.parse(`${start}T00:00:00Z`);
-  const endMs = Date.parse(`${end}T00:00:00Z`);
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs > endMs) {
-    return [];
+function hazardRatingRank(rating: string | null | undefined): number {
+  switch (rating) {
+    case "Extreme":
+      return 5;
+    case "Very High":
+      return 4;
+    case "High":
+      return 3;
+    case "Moderate":
+      return 2;
+    case "Low":
+      return 1;
+    default:
+      return 0;
   }
-  const days: string[] = [];
-  for (let ms = startMs; ms <= endMs && days.length < 10; ms += 86400000) {
-    days.push(new Date(ms).toISOString().slice(0, 10));
-  }
-  return days;
 }
 
 function approxDistanceKm(
@@ -193,22 +158,19 @@ export function FumeWatchExperience() {
     [referenceNowMs],
   );
 
-  const buildHotspotsApiUrl = useCallback(
-    (extraParams = "") => {
-      if (timeMode === "range") {
-        return `/api/hotspots?startDate=${encodeURIComponent(appliedRange.start)}&startTime=${encodeURIComponent(appliedRange.startTime)}&endDate=${encodeURIComponent(appliedRange.end)}&endTime=${encodeURIComponent(appliedRange.endTime)}&v=pak50m${extraParams}`;
-      }
-      // Fetch 2 days from FIRMS so a full 24h rolling window is always available across UTC midnight
-      return `/api/hotspots?days=2&v=pak50m${extraParams}`;
-    },
-    [
-      timeMode,
-      appliedRange.start,
-      appliedRange.startTime,
-      appliedRange.end,
-      appliedRange.endTime,
-    ],
-  );
+  const hotspotsApiUrl = useMemo(() => {
+    if (timeMode === "range" && appliedRange.start && appliedRange.end) {
+      return `/api/hotspots?startDate=${encodeURIComponent(appliedRange.start)}&startTime=${encodeURIComponent(appliedRange.startTime)}&endDate=${encodeURIComponent(appliedRange.end)}&endTime=${encodeURIComponent(appliedRange.endTime)}&v=pak50m`;
+    }
+    // Fetch 2 days from FIRMS so a full 24h rolling window is always available across UTC midnight
+    return `/api/hotspots?days=2&v=pak50m`;
+  }, [
+    timeMode,
+    appliedRange.start,
+    appliedRange.startTime,
+    appliedRange.end,
+    appliedRange.endTime,
+  ]);
 
   const handleSwitchTimeMode = useCallback((nextMode: TimeMode) => {
     setTimeMode(nextMode);
@@ -263,7 +225,7 @@ export function FumeWatchExperience() {
 
     const controller = new AbortController();
 
-    fetch(buildHotspotsApiUrl(), {
+    fetch(hotspotsApiUrl, {
       signal: controller.signal,
       cache: "no-store",
     })
@@ -305,13 +267,13 @@ export function FumeWatchExperience() {
       });
 
     return () => controller.abort();
-  }, [expanded, buildHotspotsApiUrl, reloadNonce]);
+  }, [expanded, hotspotsApiUrl, reloadNonce]);
 
   // Every 30 minutes, automatically query the VIIRS hotspots API for new data and reload the page
   useEffect(() => {
     const id = window.setInterval(async () => {
       try {
-        await fetch(buildHotspotsApiUrl(`&auto=1&t=${Date.now()}`), {
+        await fetch(`${hotspotsApiUrl}&auto=1&t=${Date.now()}`, {
           cache: "no-store",
         });
       } catch {
@@ -339,7 +301,7 @@ export function FumeWatchExperience() {
 
     return () => window.clearInterval(id);
   }, [
-    buildHotspotsApiUrl,
+    hotspotsApiUrl,
     expanded,
     selectedCityId,
     timeMode,
@@ -683,13 +645,13 @@ export function FumeWatchExperience() {
     [selectedCityId],
   );
 
-  // Filter fires & constituent hotspots by the active hours-before slider (1..24h) or selected date range
+  // Filter fires & constituent hotspots by the active hours-before slider (1..24h) or selected date range,
+  // and color-code every fire report and its hotspots by Hazard Rating (Low -> Extreme).
   const {
     timeFilteredClusters,
     timeFilteredHotspots,
     clusterColors,
     hotspotColors,
-    rangeDateLegend,
     latestPassAgeHours,
   } = useMemo(() => {
     const cColors: Record<string, string> = {};
@@ -701,108 +663,50 @@ export function FumeWatchExperience() {
         ? Math.max(0, (referenceNowMs - latestMs) / 3600000)
         : null;
 
-    if (timeMode === "active") {
-      const cutoffMs = referenceNowMs - hoursBefore * 3600000;
+    const cutoffMs =
+      timeMode === "active" ? referenceNowMs - hoursBefore * 3600000 : -Infinity;
 
-      const filteredC = allClusters.filter((c) => {
-        const ms =
-          parseUtcMs(c.lastDetectionUtc) ?? parseUtcMs(c.firstDetectionUtc);
-        if (ms === null) return true;
-        return ms >= cutoffMs;
-      });
-      for (const c of filteredC) {
-        const ms =
-          parseUtcMs(c.lastDetectionUtc) ?? parseUtcMs(c.firstDetectionUtc);
-        const ageH = ms !== null ? Math.max(0, (referenceNowMs - ms) / 3600000) : 0;
-        cColors[c.id] = getRecencyColor(ageH);
-      }
+    const filteredC =
+      timeMode === "active"
+        ? allClusters.filter((c) => {
+            const ms =
+              parseUtcMs(c.lastDetectionUtc) ?? parseUtcMs(c.firstDetectionUtc);
+            if (ms === null) return true;
+            return ms >= cutoffMs;
+          })
+        : allClusters;
 
-      const filteredH = allHotspots.filter((h) => h.acquiredMs >= cutoffMs);
-      for (const h of filteredH) {
-        const ageH = Math.max(0, (referenceNowMs - h.acquiredMs) / 3600000);
-        hColors[h.id] = getRecencyColor(ageH);
-      }
+    const filteredH =
+      timeMode === "active"
+        ? allHotspots.filter((h) => h.acquiredMs >= cutoffMs)
+        : allHotspots;
 
-      return {
-        timeFilteredClusters: filteredC,
-        timeFilteredHotspots: filteredH,
-        clusterColors: cColors,
-        hotspotColors: hColors,
-        rangeDateLegend: [] as Array<{ date: string; label: string; color: string }>,
-        latestPassAgeHours: latestAge,
-      };
+    // Assign each cluster its Hazard Rating color (using on-demand cache if updated, else preloaded hazard)
+    for (const c of filteredC) {
+      const rating = modelCache[c.id]?.hazard?.hazard_rating ?? c.hazardRating;
+      cColors[c.id] = getHazardRatingColor(rating);
     }
 
-    // Date/time range mode: color-code by time slice (single day) or calendar day (multi-day)
-    const rangeDays = enumerateDates(appliedRange.start, appliedRange.end);
-    const legend: Array<{ date: string; label: string; color: string }> = [];
-
-    if (rangeDays.length === 1 && appliedRange.start) {
-      const sMs = Date.parse(
-        `${appliedRange.start}T${appliedRange.startTime || "00:00"}:00+05:00`,
-      );
-      const eMs = Date.parse(
-        `${appliedRange.end}T${appliedRange.endTime || "23:59"}:59+05:00`,
-      );
-      const bucketCount = 4;
-      const totalSpan = Math.max(60000, eMs - sMs);
-      const sliceColors = ["#38bdf8", "#34d399", "#fde047", "#ff6a32"];
-      for (let i = 0; i < bucketCount; i++) {
-        const bStart = sMs + (totalSpan * i) / bucketCount;
-        const bEnd = sMs + (totalSpan * (i + 1)) / bucketCount;
-        legend.push({
-          date: `slice-${i}`,
-          label: `${formatPktHHMM(bStart)}–${formatPktHHMM(bEnd)}`,
-          color: sliceColors[i],
-        });
+    // Color each constituent VIIRS hotspot dot with the hazard color of its nearest parent fire cluster
+    for (const h of filteredH) {
+      let bestColor = "#ff6a32";
+      let bestDist = Infinity;
+      for (const c of filteredC) {
+        const d = approxDistanceKm(h.lat, h.lng, c.lat, c.lng);
+        if (d < bestDist) {
+          bestDist = d;
+          bestColor = cColors[c.id] ?? "#ff6a32";
+          if (d < 0.4) break;
+        }
       }
-      const bucketColor = (ms: number | null) => {
-        if (ms === null || !Number.isFinite(sMs)) return "#ff6a32";
-        const idx = Math.min(
-          bucketCount - 1,
-          Math.max(0, Math.floor(((ms - sMs) / totalSpan) * bucketCount)),
-        );
-        return sliceColors[idx];
-      };
-      for (const c of allClusters) {
-        const ms =
-          parseUtcMs(c.lastDetectionUtc) ?? parseUtcMs(c.firstDetectionUtc);
-        cColors[c.id] = bucketColor(ms);
-      }
-      for (const h of allHotspots) {
-        hColors[h.id] = bucketColor(h.acquiredMs);
-      }
-    } else {
-      const dayColorMap = new Map<string, string>();
-      rangeDays.forEach((day, idx) => {
-        const color = RANGE_DATE_PALETTE[idx % RANGE_DATE_PALETTE.length];
-        dayColorMap.set(day, color);
-        legend.push({ date: day, label: formatShortDate(day), color });
-      });
-
-      for (const c of allClusters) {
-        const ms =
-          parseUtcMs(c.lastDetectionUtc) ?? parseUtcMs(c.firstDetectionUtc);
-        const pktDay =
-          ms !== null
-            ? new Date(ms + 5 * 3600000).toISOString().slice(0, 10)
-            : (c.lastDetectionUtc || c.firstDetectionUtc || "").slice(0, 10);
-        cColors[c.id] = dayColorMap.get(pktDay) ?? "#ff6a32";
-      }
-      for (const h of allHotspots) {
-        const pktDay = new Date(h.acquiredMs + 5 * 3600000)
-          .toISOString()
-          .slice(0, 10);
-        hColors[h.id] = dayColorMap.get(pktDay) ?? "#ff6a32";
-      }
+      hColors[h.id] = bestColor;
     }
 
     return {
-      timeFilteredClusters: allClusters,
-      timeFilteredHotspots: allHotspots,
+      timeFilteredClusters: filteredC,
+      timeFilteredHotspots: filteredH,
       clusterColors: cColors,
       hotspotColors: hColors,
-      rangeDateLegend: legend,
       latestPassAgeHours: latestAge,
     };
   }, [
@@ -811,11 +715,8 @@ export function FumeWatchExperience() {
     timeMode,
     hoursBefore,
     referenceNowMs,
-    appliedRange.start,
-    appliedRange.startTime,
-    appliedRange.end,
-    appliedRange.endTime,
     feedData?.latestPassUtc,
+    modelCache,
   ]);
 
   const filteredCityCounts = useMemo(() => {
@@ -835,13 +736,37 @@ export function FumeWatchExperience() {
   }, [feedData, timeFilteredClusters]);
 
   const scopedClusters = useMemo(() => {
-    if (!selectedCity) return timeFilteredClusters;
-    return timeFilteredClusters.filter(
-      (c) =>
-        approxDistanceKm(c.lat, c.lng, selectedCity.lat, selectedCity.lng) <=
-        120,
-    );
-  }, [timeFilteredClusters, selectedCity]);
+    const base = !selectedCity
+      ? timeFilteredClusters
+      : timeFilteredClusters.filter(
+          (c) =>
+            approxDistanceKm(c.lat, c.lng, selectedCity.lat, selectedCity.lng) <=
+            120,
+        );
+    return base
+      .map((c) => {
+        const cached = modelCache[c.id];
+        if (!cached) return c;
+        return {
+          ...c,
+          hazard: cached.hazard ?? c.hazard,
+          hazardRating: cached.hazard?.hazard_rating ?? c.hazardRating,
+          hazardScore:
+            cached.hazard && typeof cached.hazard.hazard_score === "number"
+              ? Math.round(cached.hazard.hazard_score)
+              : c.hazardScore,
+          prediction: cached.prediction ?? c.prediction,
+        };
+      })
+      .sort((a, b) => {
+        const rankDiff =
+          hazardRatingRank(b.hazardRating) - hazardRatingRank(a.hazardRating);
+        if (rankDiff !== 0) return rankDiff;
+        const scoreDiff = (b.hazardScore ?? -1) - (a.hazardScore ?? -1);
+        if (scoreDiff !== 0) return scoreDiff;
+        return b.frpSum - a.frpSum;
+      });
+  }, [timeFilteredClusters, selectedCity, modelCache]);
 
   const scopedHotspots = useMemo(() => {
     if (!selectedCity) return timeFilteredHotspots;
@@ -878,7 +803,40 @@ export function FumeWatchExperience() {
   const activeModels = selectedCluster
     ? (modelCache[selectedCluster.id] ?? null)
     : null;
-  const activePredictionGeoJson = activeModels?.predictionGeoJson ?? null;
+
+  // Combine batch /predict_all expansion polygons for all visible fires + any fresh on-demand selection
+  const visiblePredictionGeoJson = useMemo<PredictionGeoJson | null>(() => {
+    const visibleIds = new Set(scopedClusters.map((c) => c.id));
+    const features: PredictionGeoJson["features"] = [];
+
+    for (const f of feedData?.predictionGeoJson?.features ?? []) {
+      const cid = String(f.properties?.clusterId ?? "");
+      if (!visibleIds.has(cid)) continue;
+      // If we have fresher on-demand polygons for this fire, prefer those below
+      if (modelCache[cid]?.predictionGeoJson?.features?.length) continue;
+      features.push(f);
+    }
+
+    for (const cid of visibleIds) {
+      const cachedGeo = modelCache[cid]?.predictionGeoJson;
+      if (!cachedGeo?.features?.length) continue;
+      for (const f of cachedGeo.features) {
+        const role = String(f.properties?.role ?? "");
+        if (
+          role === "current_footprint" ||
+          role === "predicted_footprint" ||
+          role === "growth_zone" ||
+          role === "uncertainty_outer"
+        ) {
+          features.push(f);
+        }
+      }
+    }
+
+    return features.length
+      ? { type: "FeatureCollection", features }
+      : null;
+  }, [scopedClusters, feedData?.predictionGeoJson, modelCache]);
 
   return (
     <div ref={rootRef} className="min-h-screen bg-[#0b0b0a] text-[#f0ece5]">
@@ -915,7 +873,7 @@ export function FumeWatchExperience() {
             hotspots={scopedHotspots}
             clusterColors={clusterColors}
             hotspotColors={hotspotColors}
-            predictionGeoJson={activePredictionGeoJson}
+            predictionGeoJson={visiblePredictionGeoJson}
             selectedCityId={selectedCityId}
             selectedClusterId={selectedClusterId}
             onSelectCity={handleSelectCity}
@@ -1112,20 +1070,6 @@ export function FumeWatchExperience() {
                     <span>18H</span>
                     <span>24H</span>
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 font-mono text-[8px] tracking-[0.1em] text-[#9a9186] uppercase">
-                    {ACTIVE_RECENCY_LEGEND.map((item) => (
-                      <span
-                        key={item.label}
-                        className="inline-flex items-center gap-1"
-                      >
-                        <span
-                          className="inline-block h-2 w-2 rounded-full"
-                          style={{ backgroundColor: item.color }}
-                        />
-                        {item.label}
-                      </span>
-                    ))}
-                  </div>
                 </div>
               ) : (
                 <div className="mt-2.5 space-y-2">
@@ -1204,24 +1148,24 @@ export function FumeWatchExperience() {
                       </div>
                     </div>
                   </div>
-                  {rangeDateLegend.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-0.5 font-mono text-[8px] tracking-[0.08em] text-[#c7beb4] uppercase">
-                      {rangeDateLegend.map((item) => (
-                        <span
-                          key={item.date}
-                          className="inline-flex items-center gap-1"
-                        >
-                          <span
-                            className="inline-block h-2 w-2 rounded-full"
-                            style={{ backgroundColor: item.color }}
-                          />
-                          {item.label}
-                        </span>
-                      ))}
-                    </div>
-                  )}
                 </div>
               )}
+
+              {/* Hazard Rating Color Legend (applies to map + sidebar reports) */}
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-y-1 border-t border-white/10 pt-2 font-mono text-[8px] tracking-[0.08em] text-[#b4aba0] uppercase">
+                {HAZARD_RATING_LEGEND.map((item) => (
+                  <span
+                    key={item.rating}
+                    className="inline-flex items-center gap-1"
+                  >
+                    <span
+                      className="inline-block h-2 w-2 rounded-full"
+                      style={{ backgroundColor: item.color }}
+                    />
+                    {item.short}
+                  </span>
+                ))}
+              </div>
             </div>
 
             {/* Real Live VIIRS Metrics — Persona angled cutout plates in Button.jsx jet-black + ember hues */}
@@ -1334,6 +1278,16 @@ export function FumeWatchExperience() {
                     <ul className="divide-y divide-[rgba(241,226,207,0.08)]">
                       {topClusters.map((cluster) => {
                         const isSelected = cluster.id === selectedClusterId;
+                        const cachedHazard = modelCache[cluster.id]?.hazard;
+                        const hazardRating =
+                          cachedHazard?.hazard_rating ??
+                          cluster.hazardRating ??
+                          null;
+                        const hazardScore =
+                          cachedHazard &&
+                          typeof cachedHazard.hazard_score === "number"
+                            ? Math.round(cachedHazard.hazard_score)
+                            : cluster.hazardScore ?? null;
                         const dotColor = clusterColors[cluster.id] ?? "#ff6a32";
                         return (
                           <li key={cluster.id}>
@@ -1343,13 +1297,13 @@ export function FumeWatchExperience() {
                               className={`flex w-full cursor-pointer items-center justify-between py-2.5 text-left transition-colors ${
                                 isSelected
                                   ? "text-[#ff7a45]"
-                                  : "text-[#e6dfd5] hover:text-[#ff7a45]"
+                                  : "text-[#e6dfd5] hover:text-white"
                               }`}
                             >
                               <div className="min-w-0 pr-2">
                                 <div className="flex items-center gap-2 font-mono text-[11px]">
                                   <span
-                                    className="inline-block h-2 w-2 shrink-0 rounded-full"
+                                    className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
                                     style={{ backgroundColor: dotColor }}
                                   />
                                   <span className="truncate">
@@ -1357,13 +1311,29 @@ export function FumeWatchExperience() {
                                     {cluster.nearestCityName}
                                   </span>
                                 </div>
-                                <div className="mt-0.5 truncate font-mono text-[9px] text-[#8d877f]">
-                                  {cluster.fireType.replace("_", "/")} &middot;{" "}
-                                  {cluster.detectionCount} det &middot;{" "}
-                                  {cluster.areaKm2.toFixed(2)} km&sup2;
-                                  {cluster.durationHours > 0
-                                    ? ` · ${cluster.durationHours}h`
-                                    : ""}
+                                <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[9px] text-[#8d877f]">
+                                  {hazardRating && (
+                                    <span
+                                      className="inline-block px-1.5 py-[1px] text-[8px] font-bold tracking-[0.08em] uppercase"
+                                      style={{
+                                        backgroundColor: dotColor,
+                                        color:
+                                          hazardRating === "Moderate"
+                                            ? "#0b0b0a"
+                                            : "#ffffff",
+                                      }}
+                                    >
+                                      {hazardRating}
+                                      {hazardScore !== null
+                                        ? ` · ${hazardScore}`
+                                        : ""}
+                                    </span>
+                                  )}
+                                  <span className="truncate">
+                                    {cluster.fireType.replace("_", "/")} &middot;{" "}
+                                    {cluster.detectionCount} det &middot;{" "}
+                                    {cluster.areaKm2.toFixed(2)} km&sup2;
+                                  </span>
                                 </div>
                               </div>
                               <div className="shrink-0 text-right font-mono">

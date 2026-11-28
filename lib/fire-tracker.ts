@@ -1,4 +1,5 @@
 import type { ViirsHotspot } from "./firms-viirs";
+import type { FireHazardResult, FirePredictionSummary } from "./fire-models";
 
 export interface LandCoverMix {
   forest: number;
@@ -90,6 +91,10 @@ export interface ClusteredFire {
     type: "Polygon";
     coordinates: number[][][];
   };
+  hazardScore?: number | null;
+  hazardRating?: string | null;
+  hazard?: FireHazardResult | null;
+  prediction?: FirePredictionSummary | null;
   rawFireEvent: BackendFireEvent;
 }
 
@@ -103,7 +108,7 @@ const EARTH_RADIUS_KM = 6371.0088;
 const DEFAULT_ASSOCIATION_KM = 1.5;
 const MAX_TIME_GAP_MS = 36 * 60 * 60 * 1000;
 const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
-const API_TIMEOUT_MS = 9000;
+const API_TIMEOUT_MS = 40000;
 
 const REFERENCE_CITIES = [
   { id: "lahore", name: "Lahore", lat: 31.5204, lng: 74.3587 },

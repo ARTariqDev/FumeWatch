@@ -303,26 +303,166 @@ function buildClustersPointsGeoJson(
 ) {
   return {
     type: "FeatureCollection" as const,
-    features: clusters.map((c) => ({
-      type: "Feature" as const,
+    features: clusters.map((c) => {
+      const pred = c.prediction ?? null;
+      const persistPct =
+        typeof pred?.persistence_probability === "number" &&
+        Number.isFinite(pred.persistence_probability)
+          ? Math.round(pred.persistence_probability * 100)
+          : -1;
+      const expandPct =
+        typeof pred?.expansion_probability === "number" &&
+        Number.isFinite(pred.expansion_probability)
+          ? Math.round(pred.expansion_probability * 100)
+          : -1;
+      const addAreaKm2 =
+        typeof pred?.predicted_additional_area_km2 === "number" &&
+        Number.isFinite(pred.predicted_additional_area_km2)
+          ? Number(pred.predicted_additional_area_km2.toFixed(2))
+          : 0;
+      const isExpanding = pred?.prediction_status === "expansion_likely";
+      let predLabel = "";
+      if (persistPct >= 0) {
+        if (isExpanding && addAreaKm2 > 0) {
+          predLabel = `P ${persistPct}% · +${addAreaKm2.toFixed(1)}km²`;
+        } else if (expandPct >= 0) {
+          predLabel = `P ${persistPct}% · E ${expandPct}%`;
+        } else {
+          predLabel = `P ${persistPct}%`;
+        }
+      }
+
+      return {
+        type: "Feature" as const,
+        geometry: {
+          type: "Point" as const,
+          coordinates: [c.lng, c.lat],
+        },
+        properties: {
+          id: c.id,
+          fireNumber: c.fireNumber,
+          frpSum: c.frpSum,
+          peakFrp: c.peakFrp,
+          detectionCount: c.detectionCount,
+          passCount: c.passCount,
+          areaKm2: c.areaKm2,
+          durationHours: c.durationHours,
+          nearestCityName: c.nearestCityName,
+          distanceKm: c.distanceKm,
+          hazardRating: c.hazardRating ?? "",
+          hazardScore: c.hazardScore ?? -1,
+          persistPct,
+          expandPct,
+          predStatus: pred?.prediction_status ?? "",
+          addAreaKm2,
+          predLabel,
+          color: colorMap?.[c.id] ?? "#ff6a32",
+        },
+      };
+    }),
+  };
+}
+
+function buildPassTrailsGeoJson(
+  clusters: ClusteredFire[],
+  colorMap?: Record<string, string>,
+) {
+  const features: Array<
+    | {
+        type: "Feature";
+        geometry: { type: "LineString"; coordinates: number[][] };
+        properties: {
+          kind: "trail";
+          clusterId: string;
+          passCount: number;
+          color: string;
+        };
+      }
+    | {
+        type: "Feature";
+        geometry: { type: "Point"; coordinates: number[] };
+        properties: {
+          kind: "node";
+          clusterId: string;
+          passIndex: number;
+          passLabel: string;
+          isLatest: boolean;
+          color: string;
+        };
+      }
+  > = [];
+
+  for (const c of clusters) {
+    const dets = c.rawFireEvent?.detections ?? [];
+    if (dets.length < 2) continue;
+
+    // Group detections chronologically by 12h satellite pass_id
+    const byPass = new Map<
+      number,
+      { wLng: number; wLat: number; wSum: number }
+    >();
+    for (const d of dets) {
+      const lat = Number(d.lat ?? d.latitude);
+      const lon = Number(d.lon ?? d.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      let passId = Number(d.pass_id);
+      if (!Number.isFinite(passId)) {
+        const ms = d.acq_datetime_utc ? Date.parse(d.acq_datetime_utc) : NaN;
+        passId = Number.isFinite(ms) ? Math.floor(ms / (12 * 3600000)) : 0;
+      }
+      const w = Math.max(0.1, Number(d.frp) || 1);
+      const acc = byPass.get(passId) ?? { wLng: 0, wLat: 0, wSum: 0 };
+      acc.wLng += lon * w;
+      acc.wLat += lat * w;
+      acc.wSum += w;
+      byPass.set(passId, acc);
+    }
+
+    if (byPass.size < 2) continue;
+
+    const sortedPasses = [...byPass.entries()].sort((a, b) => a[0] - b[0]);
+    const coords = sortedPasses.map(([, acc]) => [
+      Number((acc.wLng / acc.wSum).toFixed(5)),
+      Number((acc.wLat / acc.wSum).toFixed(5)),
+    ]);
+    const color = colorMap?.[c.id] ?? "#fdba74";
+
+    features.push({
+      type: "Feature",
       geometry: {
-        type: "Point" as const,
-        coordinates: [c.lng, c.lat],
+        type: "LineString",
+        coordinates: coords,
       },
       properties: {
-        id: c.id,
-        fireNumber: c.fireNumber,
-        frpSum: c.frpSum,
-        peakFrp: c.peakFrp,
-        detectionCount: c.detectionCount,
-        passCount: c.passCount,
-        areaKm2: c.areaKm2,
-        durationHours: c.durationHours,
-        nearestCityName: c.nearestCityName,
-        distanceKm: c.distanceKm,
-        color: colorMap?.[c.id] ?? "#ff6a32",
+        kind: "trail",
+        clusterId: c.id,
+        passCount: coords.length,
+        color,
       },
-    })),
+    });
+
+    coords.forEach((coord, idx) => {
+      features.push({
+        type: "Feature",
+        geometry: {
+          type: "Point",
+          coordinates: coord,
+        },
+        properties: {
+          kind: "node",
+          clusterId: c.id,
+          passIndex: idx + 1,
+          passLabel: `P${idx + 1}`,
+          isLatest: idx === coords.length - 1,
+          color,
+        },
+      });
+    });
+  }
+
+  return {
+    type: "FeatureCollection" as const,
+    features,
   };
 }
 
@@ -530,6 +670,17 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
         );
       }
 
+      const trailSource = map.getSource("viirs-pass-trails") as
+        | mapboxgl.GeoJSONSource
+        | undefined;
+      if (trailSource) {
+        trailSource.setData(
+          showLiveHotspots
+            ? buildPassTrailsGeoJson(clusters, clusterColors)
+            : EMPTY_FC,
+        );
+      }
+
       const cityRegionSource = map.getSource("selected-city-region") as
         | mapboxgl.GeoJSONSource
         | undefined;
@@ -562,6 +713,9 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
         "selected-city-region-line",
         "viirs-footprints-fill",
         "viirs-footprints-line",
+        "viirs-pass-trail-line",
+        "viirs-pass-trail-nodes",
+        "viirs-pass-trail-labels",
         "pred-uncertainty-outer-fill",
         "pred-uncertainty-outer-line",
         "pred-growth-zone-fill",
@@ -569,6 +723,9 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
         "pred-current-footprint-line",
         "viirs-clusters-glow",
         "viirs-clusters-core",
+        "viirs-expanding-ring",
+        "viirs-clusters-pred-label",
+        "viirs-selected-pred-label",
         "viirs-selected-ring",
       ]) {
         if (map.getLayer(layerId)) {
@@ -938,6 +1095,98 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                 });
               }
 
+              // Chronological Satellite Pass Trails (P1 -> P2 -> ... for multi-pass VIIRS fires)
+              if (!map.getSource("viirs-pass-trails")) {
+                map.addSource("viirs-pass-trails", {
+                  type: "geojson",
+                  data: showLiveRef.current
+                    ? buildPassTrailsGeoJson(
+                        clustersRef.current,
+                        clusterColorsRef.current,
+                      )
+                    : EMPTY_FC,
+                });
+              }
+
+              if (!map.getLayer("viirs-pass-trail-line")) {
+                map.addLayer({
+                  id: "viirs-pass-trail-line",
+                  type: "line",
+                  source: "viirs-pass-trails",
+                  filter: ["==", ["get", "kind"], "trail"],
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                    "line-cap": "round",
+                    "line-join": "round",
+                  },
+                  paint: {
+                    "line-color": ["coalesce", ["get", "color"], "#fdba74"],
+                    "line-width": [
+                      "interpolate",
+                      ["linear"],
+                      ["zoom"],
+                      5,
+                      1.4,
+                      9,
+                      2.4,
+                    ],
+                    "line-opacity": 0.88,
+                    "line-dasharray": [2.2, 1.8],
+                  },
+                });
+              }
+
+              if (!map.getLayer("viirs-pass-trail-nodes")) {
+                map.addLayer({
+                  id: "viirs-pass-trail-nodes",
+                  type: "circle",
+                  source: "viirs-pass-trails",
+                  filter: ["==", ["get", "kind"], "node"],
+                  minzoom: 6,
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
+                  paint: {
+                    "circle-radius": [
+                      "case",
+                      ["boolean", ["get", "isLatest"], false],
+                      4.2,
+                      3,
+                    ],
+                    "circle-color": "#0b0b0a",
+                    "circle-stroke-color": [
+                      "coalesce",
+                      ["get", "color"],
+                      "#fdba74",
+                    ],
+                    "circle-stroke-width": 1.6,
+                  },
+                });
+              }
+
+              if (!map.getLayer("viirs-pass-trail-labels")) {
+                map.addLayer({
+                  id: "viirs-pass-trail-labels",
+                  type: "symbol",
+                  source: "viirs-pass-trails",
+                  filter: ["==", ["get", "kind"], "node"],
+                  minzoom: 8.5,
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                    "text-field": ["get", "passLabel"],
+                    "text-font": ["DIN Pro Bold", "Arial Unicode MS Bold"],
+                    "text-size": 9,
+                    "text-offset": [0, -1.1],
+                    "text-allow-overlap": false,
+                  },
+                  paint: {
+                    "text-color": "#ffffff",
+                    "text-halo-color": "#0b0b0a",
+                    "text-halo-width": 1.4,
+                  },
+                });
+              }
+
               // 12–24h Prediction Polygons (Model 1/2/3 output: current, predicted, growth_zone, 90% uncertainty_outer)
               if (!map.getSource("viirs-prediction")) {
                 map.addSource("viirs-prediction", {
@@ -995,7 +1244,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                   },
                   paint: {
                     "fill-color": "#ff6a32",
-                    "fill-opacity": 0.28,
+                    "fill-opacity": 0.34,
                   },
                 });
               }
@@ -1010,9 +1259,24 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                     visibility: showLiveRef.current ? "visible" : "none",
                   },
                   paint: {
-                    "line-color": "#fde047",
-                    "line-width": 2.2,
-                    "line-opacity": 0.95,
+                    "line-color": [
+                      "case",
+                      ["==", ["get", "prediction_status"], "expansion_likely"],
+                      "#fde047",
+                      "#fb923c",
+                    ],
+                    "line-width": [
+                      "case",
+                      ["==", ["get", "prediction_status"], "expansion_likely"],
+                      2.4,
+                      1.3,
+                    ],
+                    "line-opacity": [
+                      "case",
+                      ["==", ["get", "prediction_status"], "expansion_likely"],
+                      0.96,
+                      0.65,
+                    ],
                   },
                 });
               }
@@ -1208,6 +1472,34 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                 });
               }
 
+              // Gold outer expansion alert ring on the map for any fire with expansion_likely (visible even at country zoom)
+              if (!map.getLayer("viirs-expanding-ring")) {
+                map.addLayer({
+                  id: "viirs-expanding-ring",
+                  type: "circle",
+                  source: "viirs-clusters",
+                  filter: ["==", ["get", "predStatus"], "expansion_likely"],
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
+                  paint: {
+                    "circle-radius": [
+                      "interpolate",
+                      ["linear"],
+                      ["zoom"],
+                      4.5,
+                      16,
+                      8.5,
+                      28,
+                    ],
+                    "circle-color": "rgba(253, 224, 71, 0.08)",
+                    "circle-stroke-color": "#fde047",
+                    "circle-stroke-width": 1.8,
+                    "circle-stroke-opacity": 0.92,
+                  },
+                });
+              }
+
               if (!map.getLayer("viirs-selected-ring")) {
                 map.addLayer({
                   id: "viirs-selected-ring",
@@ -1222,6 +1514,59 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                     "circle-color": "rgba(255, 106, 50, 0.14)",
                     "circle-stroke-color": "#fdba74",
                     "circle-stroke-width": 2,
+                  },
+                });
+              }
+
+              // On-map 12–24h predicted metric callouts (visible on zoom >= 6.8, or always for the selected fire)
+              if (!map.getLayer("viirs-clusters-pred-label")) {
+                map.addLayer({
+                  id: "viirs-clusters-pred-label",
+                  type: "symbol",
+                  source: "viirs-clusters",
+                  minzoom: 6.8,
+                  filter: ["!=", ["get", "predLabel"], ""],
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                    "text-field": ["get", "predLabel"],
+                    "text-font": ["DIN Pro Bold", "Arial Unicode MS Bold"],
+                    "text-size": 9.5,
+                    "text-offset": [0, 1.75],
+                    "text-anchor": "top",
+                    "text-allow-overlap": false,
+                  },
+                  paint: {
+                    "text-color": [
+                      "case",
+                      ["==", ["get", "predStatus"], "expansion_likely"],
+                      "#fde047",
+                      "#f0ece5",
+                    ],
+                    "text-halo-color": "#0b0b0a",
+                    "text-halo-width": 1.6,
+                  },
+                });
+              }
+
+              if (!map.getLayer("viirs-selected-pred-label")) {
+                map.addLayer({
+                  id: "viirs-selected-pred-label",
+                  type: "symbol",
+                  source: "viirs-clusters",
+                  filter: ["==", ["get", "id"], ""],
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                    "text-field": ["get", "predLabel"],
+                    "text-font": ["DIN Pro Bold", "Arial Unicode MS Bold"],
+                    "text-size": 10.5,
+                    "text-offset": [0, 2.0],
+                    "text-anchor": "top",
+                    "text-allow-overlap": true,
+                  },
+                  paint: {
+                    "text-color": "#fde047",
+                    "text-halo-color": "#0b0b0a",
+                    "text-halo-width": 1.8,
                   },
                 });
               }
@@ -1270,6 +1615,13 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                         durationHours?: number;
                         nearestCityName?: string;
                         distanceKm?: number;
+                        hazardRating?: string;
+                        hazardScore?: number;
+                        persistPct?: number;
+                        expandPct?: number;
+                        predStatus?: string;
+                        addAreaKm2?: number;
+                        color?: string;
                       };
                     }
                   | undefined;
@@ -1279,15 +1631,30 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
 
                 const detCount = Number(props.detectionCount || 1);
                 const passes = Number(props.passCount || 1);
+                const hazardRating = String(props.hazardRating || "").trim();
+                const hazardScore = Number(props.hazardScore);
+                const badgeColor = String(props.color || "#ff6a32");
+                const persistPct = Number(props.persistPct);
+                const expandPct = Number(props.expandPct);
+                const addAreaKm2 = Number(props.addAreaKm2 || 0);
+                const isExpanding = props.predStatus === "expansion_likely";
+                const hazardBadgeHtml = hazardRating
+                  ? `<span style="display:inline-block;padding:1px 6px;font-size:9px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;background:${escapeHtml(badgeColor)};color:${hazardRating === "Moderate" ? "#0b0b0a" : "#ffffff"};">${escapeHtml(hazardRating)}${Number.isFinite(hazardScore) && hazardScore >= 0 ? ` · ${hazardScore}` : ""}</span>`
+                  : `<span class="fw-popup-conf">${detCount} PIXEL${detCount > 1 ? "S" : ""} &middot; ${passes} PASS</span>`;
+                const predRowHtml =
+                  Number.isFinite(persistPct) && persistPct >= 0
+                    ? `<div style="margin-top:6px;padding-top:5px;border-top:1px solid rgba(255,255,255,0.12);font-size:9px;letter-spacing:0.08em;color:#fdba74;">12–24H: <strong style="color:#fff">PERSIST ${persistPct}%</strong>${Number.isFinite(expandPct) && expandPct >= 0 ? ` &middot; <strong style="color:${isExpanding ? "#fde047" : "#fff"}">EXPAND ${expandPct}%</strong>` : ""}${isExpanding && addAreaKm2 > 0 ? ` &middot; <strong style="color:#fde047">+${addAreaKm2.toFixed(2)} km&sup2;</strong>` : ""}</div>`
+                    : "";
                 const html = `
                   <div class="fw-popup-body">
                     <div class="fw-popup-head">
-                      <span>FIRE #${Number(props.fireNumber || 1)}</span>
-                      <span class="fw-popup-conf">${detCount} PIXEL${detCount > 1 ? "S" : ""} &middot; ${passes} PASS</span>
+                      <span>${detCount} PIXEL${detCount > 1 ? "S" : ""} &middot; ${passes} PASS${passes > 1 ? "ES" : ""}</span>
+                      ${hazardBadgeHtml}
                     </div>
                     <div class="fw-popup-frp">${Number(props.frpSum || 0).toFixed(1)} <span>MW TOTAL</span></div>
                     <div class="fw-popup-meta">Peak ${Number(props.peakFrp || 0).toFixed(1)} MW &middot; ${Number(props.areaKm2 || 0.14).toFixed(2)} km&sup2; &middot; ${Number(props.durationHours || 0).toFixed(1)}h</div>
                     <div class="fw-popup-city">${Number(props.distanceKm || 0)} km from ${escapeHtml(String(props.nearestCityName || ""))}</div>
+                    ${predRowHtml}
                   </div>
                 `;
                 popupRef.current.setLngLat(coords).setHTML(html).addTo(map);
@@ -1469,14 +1836,23 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
     // Highlight selected clustered fire
     useEffect(() => {
       const map = mapRef.current;
-      if (!map || !map.isStyleLoaded() || !map.getLayer("viirs-selected-ring")) {
+      if (!map || !map.isStyleLoaded()) {
         return;
       }
-      map.setFilter("viirs-selected-ring", [
-        "==",
-        ["get", "id"],
-        selectedClusterId ?? "",
-      ]);
+      if (map.getLayer("viirs-selected-ring")) {
+        map.setFilter("viirs-selected-ring", [
+          "==",
+          ["get", "id"],
+          selectedClusterId ?? "",
+        ]);
+      }
+      if (map.getLayer("viirs-selected-pred-label")) {
+        map.setFilter("viirs-selected-pred-label", [
+          "==",
+          ["get", "id"],
+          selectedClusterId ?? "",
+        ]);
+      }
     }, [selectedClusterId]);
 
     useImperativeHandle(
