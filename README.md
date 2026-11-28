@@ -24,4 +24,4 @@ During live inference testing, we found that out of 580 registered PM2.5 sensors
 Even with those sensors recovered, the geographic distribution remains heavily concentrated in major urban centers like Lahore and Islamabad, leaving large parts of rural Sindh, KP, Balochistan, and Gilgit-Baltistan uncovered and limiting sensor-only coverage to just 16% of the country and 48% of recent fire events, meaning we will need to combine live ground sensors with CAMS data to achieve nationwide coverage.
 
 
-To further fix this we propose employing a hardware based solution that reports
+To further fix this we propose employing a hardware based solution that reports AQI and PM2.5 data for regions where no AQI monitors exist, and also alerts local authorities about it. Although we have fallbacks in place, this low-cost hardware gives us real, on-the-ground readings where none are otherwise available. We have included hardware as part of our project, along with 3D models and a paper explaining our methodology, and we encourage the judges to read it.
