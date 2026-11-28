@@ -5,17 +5,8 @@
 - Nasa Firms (Active and Historical Fire Data)
 - Nasa Power (Meteorological Data: Temperature, Humidity, etc.)
 
-# Clustering Algorithm
-need to add details on clustring algo
-
-# Predictive Models
- gonna add how our 3-4 models work here and how and why they use the clusterd fires 
-
-# Hardware Integration
-Need to add wasiq's hardware schematics and 3d Model with an explanation here
-
-# Research Abstract
-Need to add link to research abstract/paper here
+Research Abstract and Paper:
+https://www.overleaf.com/project/6b0b23e41f0f7cdcb581af85/share#6e0c9217670cc6369e9409e124191dccb28bc8f54a0a461d
 
 
 # Challanges we faced
