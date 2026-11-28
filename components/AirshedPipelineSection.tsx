@@ -194,7 +194,7 @@ export function AirshedPipelineSection() {
             </div>
 
             <div className="flex items-center gap-3 font-mono text-[10px] tracking-[0.16em] text-[#8d877f] uppercase">
-              <span className="cut-slant-badge bg-[#ff6a32] px-2.5 py-1 font-semibold text-[#0b0b0a]">
+              <span className="-rotate-2 border border-white/15 bg-black px-3 py-1 font-bold text-[#ff6a32] persona-hard-shadow-sm">
                 {current.index} {"//"} {current.tag}
               </span>
               <span className="hidden sm:inline">{current.source}</span>
@@ -255,9 +255,9 @@ export function AirshedPipelineSection() {
 
             {/* Right: Scroll-scrubbed Indus Basin Orbital Radar & Plume Stage */}
             <div className="lg:col-span-7">
-              <div className="cut-corner-tr relative overflow-hidden border border-[rgba(241,226,207,0.14)] bg-[#11100f]">
+              <div className="relative overflow-hidden border border-white/15 bg-black persona-hard-shadow">
                 {/* Top technical bar */}
-                <div className="flex items-center justify-between border-b border-[rgba(241,226,207,0.1)] bg-[#151412] px-4 py-2.5 font-mono text-[9px] tracking-[0.16em] text-[#9a9186] uppercase">
+                <div className="persona-halftone flex items-center justify-between border-b border-white/10 bg-[#0a0808] px-4 py-2.5 font-mono text-[9px] tracking-[0.16em] text-[#fb923c] uppercase">
                   <span>INDUS BASIN TELEMETRY STAGE</span>
                   <span className="text-[#ff7a45]">
                     {current.index} · {current.tag}

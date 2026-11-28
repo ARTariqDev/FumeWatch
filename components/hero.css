@@ -341,18 +341,21 @@
   transition: opacity 500ms ease;
 }
 
-/* Left-docked matte obsidian sidebar with Persona diagonal corner notch */
+/* Left-docked jet-black sidebar fused with Button.jsx crimson-ember hues */
 .fw-drawer {
   position: fixed;
   top: 80px;
   left: 20px;
-  bottom: 20px;
+  bottom: 24px;
   z-index: 30;
   display: flex;
-  width: 328px;
+  width: 330px;
   flex-direction: column;
-  border: 1px solid rgba(241, 226, 207, 0.14);
-  background: #121110;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: #060606;
+  box-shadow:
+    5px 5px 0px #7f1d1d,
+    0 12px 32px rgba(127, 29, 29, 0.34);
   transition:
     opacity 300ms ease,
     transform 300ms ease;

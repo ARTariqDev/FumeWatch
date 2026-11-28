@@ -9,7 +9,7 @@ import {
 } from "react";
 import gsap from "gsap";
 import type mapboxgl from "mapbox-gl";
-import type { ViirsHotspot } from "@/lib/firms-viirs";
+import type { ClusteredFire, ViirsHotspot } from "@/lib/firms-viirs";
 import { PAKISTAN_BOUNDARY_GEOJSON } from "@/lib/pakistan-geo";
 import { PREVIEW_HOTSPOTS_GEOJSON } from "@/lib/preview-hotspots";
 
@@ -96,7 +96,7 @@ export interface GlobeStageHandle {
   ) => Promise<boolean>;
   returnToOrbit: () => Promise<boolean>;
   focusCity: (city: PakistanCity, drawerOpen: boolean) => void;
-  focusHotspot: (hotspot: ViirsHotspot, drawerOpen: boolean) => void;
+  focusCluster: (cluster: ClusteredFire, drawerOpen: boolean) => void;
   resetPakistan: (drawerOpen: boolean) => void;
   setViewMode: (mode: MapViewMode) => Promise<void>;
 }
@@ -104,11 +104,12 @@ export interface GlobeStageHandle {
 interface GlobeStageProps {
   slotRef: React.RefObject<HTMLDivElement | null>;
   showLiveHotspots: boolean;
+  clusters: ClusteredFire[];
   hotspots: ViirsHotspot[];
   selectedCityId: string | null;
-  selectedHotspotId: string | null;
+  selectedClusterId: string | null;
   onSelectCity: (city: PakistanCity) => void;
-  onSelectHotspot: (hotspot: ViirsHotspot) => void;
+  onSelectCluster: (cluster: ClusteredFire) => void;
 }
 
 const TILE_SIZE = 512;
@@ -292,6 +293,49 @@ function buildCitiesGeoJson() {
   };
 }
 
+function buildClustersPointsGeoJson(clusters: ClusteredFire[]) {
+  return {
+    type: "FeatureCollection" as const,
+    features: clusters.map((c) => ({
+      type: "Feature" as const,
+      geometry: {
+        type: "Point" as const,
+        coordinates: [c.lng, c.lat],
+      },
+      properties: {
+        id: c.id,
+        fireNumber: c.fireNumber,
+        frpSum: c.frpSum,
+        peakFrp: c.peakFrp,
+        detectionCount: c.detectionCount,
+        passCount: c.passCount,
+        areaKm2: c.areaKm2,
+        durationHours: c.durationHours,
+        nearestCityName: c.nearestCityName,
+        distanceKm: c.distanceKm,
+      },
+    })),
+  };
+}
+
+function buildClustersFootprintsGeoJson(clusters: ClusteredFire[]) {
+  return {
+    type: "FeatureCollection" as const,
+    features: clusters.map((c) => ({
+      type: "Feature" as const,
+      geometry: c.footprint,
+      properties: {
+        id: c.id,
+        fireNumber: c.fireNumber,
+        frpSum: c.frpSum,
+        detectionCount: c.detectionCount,
+      },
+    })),
+  };
+}
+
+const EMPTY_FC = { type: "FeatureCollection" as const, features: [] };
+
 function buildHotspotsGeoJson(hotspots: ViirsHotspot[]) {
   return {
     type: "FeatureCollection" as const,
@@ -329,11 +373,12 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
     {
       slotRef,
       showLiveHotspots,
+      clusters,
       hotspots,
       selectedCityId,
-      selectedHotspotId,
+      selectedClusterId,
       onSelectCity,
-      onSelectHotspot,
+      onSelectCluster,
     },
     ref,
   ) {
@@ -361,54 +406,88 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       padB: 0,
     });
 
+    const clustersRef = useRef<ClusteredFire[]>(clusters);
     const hotspotsRef = useRef<ViirsHotspot[]>(hotspots);
     const showLiveRef = useRef<boolean>(showLiveHotspots);
     const onSelectCityRef = useRef(onSelectCity);
-    const onSelectHotspotRef = useRef(onSelectHotspot);
+    const onSelectClusterRef = useRef(onSelectCluster);
 
     const token = process.env.NEXT_PUBLIC_MAPBOX_TOKEN?.trim() || "";
     const [failed, setFailed] = useState(false);
 
     useEffect(() => {
+      clustersRef.current = clusters;
       hotspotsRef.current = hotspots;
       showLiveRef.current = showLiveHotspots;
       const map = mapRef.current;
       if (!map || !map.isStyleLoaded()) return;
 
-      const source = map.getSource("viirs-hotspots") as
+      const rawSource = map.getSource("viirs-hotspots") as
         | mapboxgl.GeoJSONSource
         | undefined;
-      if (source) {
-        source.setData(
+      if (rawSource) {
+        rawSource.setData(
           showLiveHotspots
             ? buildHotspotsGeoJson(hotspots)
             : PREVIEW_HOTSPOTS_GEOJSON,
         );
       }
 
-      if (map.getLayer("pakistan-boundary-fill")) {
-        map.setLayoutProperty(
-          "pakistan-boundary-fill",
-          "visibility",
-          showLiveHotspots ? "visible" : "none",
+      const clusterPtSource = map.getSource("viirs-clusters") as
+        | mapboxgl.GeoJSONSource
+        | undefined;
+      if (clusterPtSource) {
+        clusterPtSource.setData(
+          showLiveHotspots ? buildClustersPointsGeoJson(clusters) : EMPTY_FC,
         );
       }
-      if (map.getLayer("pakistan-boundary-line")) {
-        map.setLayoutProperty(
-          "pakistan-boundary-line",
-          "visibility",
-          showLiveHotspots ? "visible" : "none",
+
+      const footprintSource = map.getSource("viirs-footprints") as
+        | mapboxgl.GeoJSONSource
+        | undefined;
+      if (footprintSource) {
+        footprintSource.setData(
+          showLiveHotspots
+            ? buildClustersFootprintsGeoJson(clusters)
+            : EMPTY_FC,
         );
       }
-    }, [hotspots, showLiveHotspots]);
+
+      const vis = showLiveHotspots ? "visible" : "none";
+      for (const layerId of [
+        "pakistan-boundary-fill",
+        "pakistan-boundary-line",
+        "viirs-footprints-fill",
+        "viirs-footprints-line",
+        "viirs-clusters-glow",
+        "viirs-clusters-core",
+        "viirs-selected-ring",
+      ]) {
+        if (map.getLayer(layerId)) {
+          map.setLayoutProperty(layerId, "visibility", vis);
+        }
+      }
+
+      // Landing globe uses soft glow on preview dots; live map uses enclosing cluster circles around constituent hotspots
+      if (map.getLayer("viirs-hotspots-glow")) {
+        map.setLayoutProperty(
+          "viirs-hotspots-glow",
+          "visibility",
+          showLiveHotspots ? "none" : "visible",
+        );
+      }
+      if (map.getLayer("viirs-hotspots-core")) {
+        map.setLayerZoomRange("viirs-hotspots-core", 0, 24);
+      }
+    }, [clusters, hotspots, showLiveHotspots]);
 
     useEffect(() => {
       onSelectCityRef.current = onSelectCity;
     }, [onSelectCity]);
 
     useEffect(() => {
-      onSelectHotspotRef.current = onSelectHotspot;
-    }, [onSelectHotspot]);
+      onSelectClusterRef.current = onSelectCluster;
+    }, [onSelectCluster]);
 
     const applyCamera = () => {
       const map = mapRef.current;
@@ -655,7 +734,175 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                 });
               }
 
-              // Landing globe starts with global preview points; switches to live Pakistan VIIRS in map mode
+              // Clustered Fire Footprints (1.5km / 36h spatiotemporal clusters)
+              if (!map.getSource("viirs-footprints")) {
+                map.addSource("viirs-footprints", {
+                  type: "geojson",
+                  data: showLiveRef.current
+                    ? buildClustersFootprintsGeoJson(clustersRef.current)
+                    : EMPTY_FC,
+                });
+              }
+
+              if (!map.getLayer("viirs-footprints-fill")) {
+                map.addLayer({
+                  id: "viirs-footprints-fill",
+                  type: "fill",
+                  source: "viirs-footprints",
+                  minzoom: 6.5,
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
+                  paint: {
+                    "fill-color": "#ff6a32",
+                    "fill-opacity": 0.16,
+                  },
+                });
+              }
+
+              if (!map.getLayer("viirs-footprints-line")) {
+                map.addLayer({
+                  id: "viirs-footprints-line",
+                  type: "line",
+                  source: "viirs-footprints",
+                  minzoom: 6.5,
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
+                  paint: {
+                    "line-color": "#fb923c",
+                    "line-width": 1.3,
+                    "line-opacity": 0.75,
+                  },
+                });
+              }
+
+              // Clustered Fire Enclosures (one translucent circle grouping constituent VIIRS hotspots — no numeric badges)
+              if (!map.getSource("viirs-clusters")) {
+                map.addSource("viirs-clusters", {
+                  type: "geojson",
+                  data: showLiveRef.current
+                    ? buildClustersPointsGeoJson(clustersRef.current)
+                    : EMPTY_FC,
+                });
+              }
+
+              if (!map.getLayer("viirs-clusters-glow")) {
+                map.addLayer({
+                  id: "viirs-clusters-glow",
+                  type: "circle",
+                  source: "viirs-clusters",
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
+                  paint: {
+                    "circle-radius": [
+                      "interpolate",
+                      ["linear"],
+                      ["get", "detectionCount"],
+                      1,
+                      14,
+                      3,
+                      22,
+                      8,
+                      30,
+                      20,
+                      42,
+                    ],
+                    "circle-color": [
+                      "interpolate",
+                      ["linear"],
+                      ["get", "frpSum"],
+                      0,
+                      "#991b1b",
+                      25,
+                      "#ea580c",
+                      100,
+                      "#ff6a32",
+                      300,
+                      "#fb923c",
+                    ],
+                    "circle-opacity": 0.28,
+                    "circle-blur": 0.85,
+                  },
+                });
+              }
+
+              if (!map.getLayer("viirs-clusters-core")) {
+                map.addLayer({
+                  id: "viirs-clusters-core",
+                  type: "circle",
+                  source: "viirs-clusters",
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
+                  paint: {
+                    "circle-radius": [
+                      "interpolate",
+                      ["linear"],
+                      ["zoom"],
+                      4.5,
+                      [
+                        "interpolate",
+                        ["linear"],
+                        ["get", "detectionCount"],
+                        1,
+                        7,
+                        2,
+                        10.5,
+                        5,
+                        14.5,
+                        15,
+                        21,
+                      ],
+                      8.5,
+                      [
+                        "interpolate",
+                        ["linear"],
+                        ["get", "detectionCount"],
+                        1,
+                        11,
+                        2,
+                        16,
+                        5,
+                        23,
+                        15,
+                        34,
+                      ],
+                    ],
+                    "circle-color": [
+                      "interpolate",
+                      ["linear"],
+                      ["get", "frpSum"],
+                      0,
+                      "rgba(127, 29, 29, 0.22)",
+                      25,
+                      "rgba(234, 88, 12, 0.20)",
+                      100,
+                      "rgba(255, 106, 50, 0.22)",
+                      300,
+                      "rgba(253, 186, 116, 0.24)",
+                    ],
+                    "circle-stroke-color": [
+                      "interpolate",
+                      ["linear"],
+                      ["get", "frpSum"],
+                      0,
+                      "#ea580c",
+                      30,
+                      "#ff6a32",
+                      120,
+                      "#fb923c",
+                      300,
+                      "#fdba74",
+                    ],
+                    "circle-stroke-width": 1.35,
+                    "circle-stroke-opacity": 0.88,
+                  },
+                });
+              }
+
+              // Landing globe preview points + constituent VIIRS hotspot dots sitting inside each cluster circle
               if (!map.getSource("viirs-hotspots")) {
                 map.addSource("viirs-hotspots", {
                   type: "geojson",
@@ -670,47 +917,20 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                   id: "viirs-hotspots-glow",
                   type: "circle",
                   source: "viirs-hotspots",
+                  layout: {
+                    visibility: showLiveRef.current ? "none" : "visible",
+                  },
                   paint: {
                     "circle-radius": [
                       "interpolate",
                       ["linear"],
-                      ["zoom"],
-                      1,
-                      [
-                        "interpolate",
-                        ["linear"],
-                        ["get", "frp"],
-                        0,
-                        6,
-                        40,
-                        10,
-                        150,
-                        16,
-                      ],
+                      ["get", "frp"],
+                      0,
                       6,
-                      [
-                        "interpolate",
-                        ["linear"],
-                        ["get", "frp"],
-                        0,
-                        10,
-                        40,
-                        16,
-                        150,
-                        26,
-                      ],
+                      40,
                       11,
-                      [
-                        "interpolate",
-                        ["linear"],
-                        ["get", "frp"],
-                        0,
-                        16,
-                        40,
-                        24,
-                        150,
-                        38,
-                      ],
+                      150,
+                      17,
                     ],
                     "circle-color": [
                       "interpolate",
@@ -742,65 +962,28 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                       ["linear"],
                       ["zoom"],
                       1,
-                      [
-                        "interpolate",
-                        ["linear"],
-                        ["get", "frp"],
-                        0,
-                        2.1,
-                        50,
-                        3.4,
-                        150,
-                        4.8,
-                      ],
+                      2.1,
                       6,
-                      [
-                        "interpolate",
-                        ["linear"],
-                        ["get", "frp"],
-                        0,
-                        3.2,
-                        50,
-                        5.2,
-                        150,
-                        7.5,
-                      ],
-                      11,
-                      [
-                        "interpolate",
-                        ["linear"],
-                        ["get", "frp"],
-                        0,
-                        4.8,
-                        50,
-                        7.4,
-                        150,
-                        10.5,
-                      ],
+                      2.5,
+                      10,
+                      3.6,
                     ],
                     "circle-color": [
                       "interpolate",
                       ["linear"],
                       ["get", "frp"],
                       0,
-                      "#e04224",
-                      15,
                       "#ff6a32",
-                      60,
-                      "#ffbe55",
-                      160,
-                      "#fff5d6",
+                      20,
+                      "#fb923c",
+                      80,
+                      "#fdba74",
+                      200,
+                      "#fff1c9",
                     ],
+                    "circle-opacity": 0.94,
                     "circle-stroke-color": "#0b0b0a",
-                    "circle-stroke-width": [
-                      "interpolate",
-                      ["linear"],
-                      ["zoom"],
-                      2,
-                      0.4,
-                      8,
-                      1.1,
-                    ],
+                    "circle-stroke-width": 0.5,
                   },
                 });
               }
@@ -809,18 +992,21 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                 map.addLayer({
                   id: "viirs-selected-ring",
                   type: "circle",
-                  source: "viirs-hotspots",
+                  source: "viirs-clusters",
                   filter: ["==", ["get", "id"], ""],
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
                   paint: {
-                    "circle-radius": 13,
-                    "circle-color": "rgba(255, 106, 50, 0.12)",
-                    "circle-stroke-color": "#f0ece5",
-                    "circle-stroke-width": 1.8,
+                    "circle-radius": 24,
+                    "circle-color": "rgba(255, 106, 50, 0.14)",
+                    "circle-stroke-color": "#fdba74",
+                    "circle-stroke-width": 2,
                   },
                 });
               }
 
-              // Subtle GSAP thermal pulse on VIIRS glow layer
+              // Subtle GSAP thermal pulse on glow layers
               if (!prefersReducedMotion()) {
                 const pulse = { opacity: 0.24 };
                 pulseTween = gsap.to(pulse, {
@@ -830,14 +1016,15 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                   yoyo: true,
                   ease: "sine.inOut",
                   onUpdate: () => {
-                    if (
-                      visible &&
-                      !document.hidden &&
-                      map.isStyleLoaded() &&
-                      map.getLayer("viirs-hotspots-glow")
-                    ) {
+                    if (!visible || document.hidden || !map.isStyleLoaded()) {
+                      return;
+                    }
+                    const activeLayer = showLiveRef.current
+                      ? "viirs-clusters-glow"
+                      : "viirs-hotspots-glow";
+                    if (map.getLayer(activeLayer)) {
                       map.setPaintProperty(
-                        "viirs-hotspots-glow",
+                        activeLayer,
                         "circle-opacity",
                         pulse.opacity,
                       );
@@ -846,19 +1033,21 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                 });
               }
 
-              // Hover & click interactions on live VIIRS hotspots
-              map.on("mouseenter", "viirs-hotspots-core", (e) => {
+              // Hover & click interactions on clustered VIIRS fires
+              map.on("mouseenter", "viirs-clusters-core", (e) => {
                 if (modeRef.current !== "app") return;
                 map.getCanvas().style.cursor = "pointer";
                 const feature = e.features?.[0] as
                   | {
                       geometry?: { coordinates?: [number, number] };
                       properties?: {
-                        frp?: number;
-                        confidence?: string;
-                        satellite?: string;
-                        acqDate?: string;
-                        acqTime?: string;
+                        fireNumber?: number;
+                        frpSum?: number;
+                        peakFrp?: number;
+                        detectionCount?: number;
+                        passCount?: number;
+                        areaKm2?: number;
+                        durationHours?: number;
                         nearestCityName?: string;
                         distanceKm?: number;
                       };
@@ -868,34 +1057,36 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                 const props = feature?.properties;
                 if (!coords || !props || !popupRef.current) return;
 
+                const detCount = Number(props.detectionCount || 1);
+                const passes = Number(props.passCount || 1);
                 const html = `
                   <div class="fw-popup-body">
                     <div class="fw-popup-head">
-                      <span>VIIRS ${escapeHtml(String(props.satellite || "N20"))}</span>
-                      <span class="fw-popup-conf">${escapeHtml(String(props.confidence || "nominal").toUpperCase())}</span>
+                      <span>FIRE #${Number(props.fireNumber || 1)}</span>
+                      <span class="fw-popup-conf">${detCount} PIXEL${detCount > 1 ? "S" : ""} &middot; ${passes} PASS</span>
                     </div>
-                    <div class="fw-popup-frp">${Number(props.frp || 0).toFixed(1)} <span>MW FRP</span></div>
-                    <div class="fw-popup-meta">${escapeHtml(String(props.acqDate || ""))} &middot; ${escapeHtml(String(props.acqTime || ""))}</div>
+                    <div class="fw-popup-frp">${Number(props.frpSum || 0).toFixed(1)} <span>MW TOTAL</span></div>
+                    <div class="fw-popup-meta">Peak ${Number(props.peakFrp || 0).toFixed(1)} MW &middot; ${Number(props.areaKm2 || 0.14).toFixed(2)} km&sup2; &middot; ${Number(props.durationHours || 0).toFixed(1)}h</div>
                     <div class="fw-popup-city">${Number(props.distanceKm || 0)} km from ${escapeHtml(String(props.nearestCityName || ""))}</div>
                   </div>
                 `;
                 popupRef.current.setLngLat(coords).setHTML(html).addTo(map);
               });
 
-              map.on("mouseleave", "viirs-hotspots-core", () => {
+              map.on("mouseleave", "viirs-clusters-core", () => {
                 map.getCanvas().style.cursor = "";
                 popupRef.current?.remove();
               });
 
-              map.on("click", "viirs-hotspots-core", (e) => {
+              map.on("click", "viirs-clusters-core", (e) => {
                 if (modeRef.current !== "app") return;
                 const feature = e.features?.[0] as
                   | { properties?: { id?: string } }
                   | undefined;
                 const id = feature?.properties?.id;
-                const match = hotspotsRef.current.find((h) => h.id === id);
+                const match = clustersRef.current.find((c) => c.id === id);
                 if (match) {
-                  onSelectHotspotRef.current(match);
+                  onSelectClusterRef.current(match);
                 }
               });
 
@@ -1055,7 +1246,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       ]);
     }, [selectedCityId]);
 
-    // Highlight selected VIIRS hotspot
+    // Highlight selected clustered fire
     useEffect(() => {
       const map = mapRef.current;
       if (!map || !map.isStyleLoaded() || !map.getLayer("viirs-selected-ring")) {
@@ -1064,9 +1255,9 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       map.setFilter("viirs-selected-ring", [
         "==",
         ["get", "id"],
-        selectedHotspotId ?? "",
+        selectedClusterId ?? "",
       ]);
-    }, [selectedHotspotId]);
+    }, [selectedClusterId]);
 
     useImperativeHandle(
       ref,
@@ -1219,14 +1410,16 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
           });
         },
 
-        focusHotspot(hotspot: ViirsHotspot, drawerOpen: boolean) {
+        focusCluster(cluster: ClusteredFire, drawerOpen: boolean) {
           const map = mapRef.current;
           if (!map || modeRef.current !== "app") return;
           gsap.killTweensOf(cameraRef.current);
           const pad = getAppPadding(drawerOpen);
+          const targetZoom =
+            cluster.areaKm2 > 4 ? 10.6 : cluster.areaKm2 > 1 ? 11.4 : 12.2;
           map.easeTo({
-            center: [hotspot.lng, hotspot.lat],
-            zoom: 11.4,
+            center: [cluster.lng, cluster.lat],
+            zoom: targetZoom,
             pitch: viewModeRef.current === "3d" ? 52 : 0,
             bearing: viewModeRef.current === "3d" ? -14 : 0,
             padding: pad,

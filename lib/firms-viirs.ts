@@ -1,4 +1,11 @@
 import { isInsidePakistan } from "./pakistan-geo";
+import {
+  haversineKm,
+  trackViirsFires,
+  type ClusteredFire,
+} from "./fire-tracker";
+
+export type { ClusteredFire };
 
 export interface ViirsHotspot {
   id: string;
@@ -21,15 +28,18 @@ export interface ViirsHotspot {
 
 export interface ViirsHotspotsPayload {
   source: "NASA FIRMS VIIRS";
+  trackerSource: "fire-watch-api" | "local-spatiotemporal";
   satellites: string[];
   dayRange: number;
   fetchedAt: string;
   latestPassUtc: string | null;
+  totalFires: number;
   totalDetections: number;
   highConfidenceCount: number;
   peakFrp: number;
   totalFrp: number;
   cityCounts: Record<string, number>;
+  clusters: ClusteredFire[];
   hotspots: ViirsHotspot[];
 }
 
@@ -275,6 +285,9 @@ export async function fetchPakistanViirsHotspots(
   let peakFrp = 0;
   let totalFrp = 0;
 
+  // Cluster raw VIIRS pixels into tracked fire events (same approach as modis-viirs)
+  const { trackerSource, clusters } = await trackViirsFires(hotspots);
+
   const cityCounts: Record<string, number> = {};
   for (const city of REFERENCE_CITIES) {
     cityCounts[city.id] = 0;
@@ -285,9 +298,14 @@ export async function fetchPakistanViirsHotspots(
     if (h.confidence === "high") highConfidenceCount++;
     if (h.frp > peakFrp) peakFrp = h.frp;
     totalFrp += h.frp;
+  }
 
+  for (const cluster of clusters) {
     for (const city of REFERENCE_CITIES) {
-      if (approxDistanceKm(h.lat, h.lng, city.lat, city.lng) <= CITY_RADIUS_KM) {
+      if (
+        haversineKm(cluster.lng, cluster.lat, city.lng, city.lat) <=
+        CITY_RADIUS_KM
+      ) {
         cityCounts[city.id] = (cityCounts[city.id] ?? 0) + 1;
       }
     }
@@ -295,17 +313,20 @@ export async function fetchPakistanViirsHotspots(
 
   return {
     source: "NASA FIRMS VIIRS",
+    trackerSource,
     satellites,
     dayRange,
     fetchedAt: new Date().toISOString(),
     latestPassUtc: Number.isFinite(latestMs)
       ? new Date(latestMs).toISOString()
       : null,
+    totalFires: clusters.length,
     totalDetections: hotspots.length,
     highConfidenceCount,
     peakFrp: Number(peakFrp.toFixed(1)),
     totalFrp: Number(totalFrp.toFixed(1)),
     cityCounts,
+    clusters,
     hotspots,
   };
 }

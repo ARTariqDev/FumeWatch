@@ -45,33 +45,43 @@ export function CityCorridorsSection({
 
   const handleEnter = contextSafe((el: HTMLButtonElement) => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const lead = el.querySelector("[data-row-lead]");
     const slash = el.querySelector("[data-row-slash]");
     const name = el.querySelector("[data-row-name]");
     const badge = el.querySelector("[data-row-badge]");
     const arrow = el.querySelector("[data-row-arrow]");
 
+    gsap.to(lead, {
+      scaleX: 1,
+      duration: 0.24,
+      ease: "power3.out",
+      overwrite: "auto",
+    });
     gsap.to(slash, {
       scaleX: 1,
       duration: 0.34,
+      delay: 0.04,
       ease: "power3.out",
       overwrite: "auto",
     });
     gsap.to(name, {
-      x: 14,
-      skewX: -6,
+      x: 16,
+      skewX: -8,
+      scale: 1.03,
       color: "#0b0b0a",
-      duration: 0.24,
-      ease: "power2.out",
+      duration: 0.26,
+      ease: "back.out(2)",
       overwrite: "auto",
     });
     gsap.to(badge, {
       backgroundColor: "#0b0b0a",
       color: "#ff6a32",
+      rotation: -5,
       duration: 0.2,
       overwrite: "auto",
     });
     gsap.to(arrow, {
-      x: 6,
+      x: 8,
       color: "#0b0b0a",
       duration: 0.22,
       ease: "power2.out",
@@ -81,6 +91,7 @@ export function CityCorridorsSection({
 
   const handleLeave = contextSafe((el: HTMLButtonElement) => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const lead = el.querySelector("[data-row-lead]");
     const slash = el.querySelector("[data-row-slash]");
     const name = el.querySelector("[data-row-name]");
     const badge = el.querySelector("[data-row-badge]");
@@ -88,13 +99,21 @@ export function CityCorridorsSection({
 
     gsap.to(slash, {
       scaleX: 0,
-      duration: 0.32,
+      duration: 0.24,
+      ease: "power3.inOut",
+      overwrite: "auto",
+    });
+    gsap.to(lead, {
+      scaleX: 0,
+      duration: 0.3,
+      delay: 0.03,
       ease: "power3.inOut",
       overwrite: "auto",
     });
     gsap.to(name, {
       x: 0,
       skewX: 0,
+      scale: 1,
       color: "#f0ece5",
       duration: 0.24,
       ease: "power2.inOut",
@@ -103,6 +122,7 @@ export function CityCorridorsSection({
     gsap.to(badge, {
       backgroundColor: "#191715",
       color: "#ff6a32",
+      rotation: 0,
       duration: 0.22,
       overwrite: "auto",
     });
@@ -155,14 +175,19 @@ export function CityCorridorsSection({
                 onBlur={(e) => handleLeave(e.currentTarget)}
                 className="group relative flex w-full cursor-pointer flex-col justify-between gap-3 overflow-hidden px-3 py-6 text-left sm:flex-row sm:items-center sm:px-5 sm:py-7"
               >
-                {/* Persona-inspired diagonal ember sweep background */}
+                {/* Button-hue two-tone Persona slash (peach-ember #fdba74 lead -> crimson-ember jagged) */}
+                <span
+                  data-row-lead
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 z-0 origin-left scale-x-0 bg-[#fdba74]"
+                  style={{
+                    clipPath: "polygon(0 0, 100% 0, 98.5% 100%, 0 100%)",
+                  }}
+                />
                 <span
                   data-row-slash
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 z-0 origin-left scale-x-0 bg-[#ff6a32]"
-                  style={{
-                    clipPath: "polygon(0 0, 100% 0, 97% 100%, 0 100%)",
-                  }}
+                  className="persona-jagged persona-ember-gradient pointer-events-none absolute inset-0 z-0 origin-left scale-x-0"
                 />
 
                 <div className="relative z-10 flex items-center gap-5">

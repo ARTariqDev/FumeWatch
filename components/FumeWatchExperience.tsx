@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
-import type { ViirsHotspot, ViirsHotspotsPayload } from "@/lib/firms-viirs";
+import type { ClusteredFire, ViirsHotspotsPayload } from "@/lib/firms-viirs";
 import { isInsidePakistan } from "@/lib/pakistan-geo";
 import Button from "./Button";
 import {
@@ -18,6 +18,11 @@ import {
 import { Navbar } from "./Navbar";
 import { AirshedPipelineSection } from "./AirshedPipelineSection";
 import { CityCorridorsSection } from "./CityCorridorsSection";
+import { PersonaCalendarBadge } from "./PersonaCalendarBadge";
+import {
+  PersonaTransitionSlash,
+  type PersonaSlashHandle,
+} from "./PersonaTransitionSlash";
 import { SidebarCityMenu } from "./SidebarCityMenu";
 import { SiteFooter } from "./SiteFooter";
 
@@ -56,13 +61,14 @@ export function FumeWatchExperience() {
   const copyRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const progressRef = useRef<HTMLSpanElement | null>(null);
+  const slashRef = useRef<PersonaSlashHandle | null>(null);
   const hasMountedRef = useRef(false);
 
   const [phase, setPhase] = useState<HeroPhase>("orbit");
   const [viewMode, setViewMode] = useState<MapViewMode>("2d");
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [selectedCityId, setSelectedCityId] = useState<string | null>(null);
-  const [selectedHotspotId, setSelectedHotspotId] = useState<string | null>(
+  const [selectedClusterId, setSelectedClusterId] = useState<string | null>(
     null,
   );
   const [dayRange, setDayRange] = useState<number>(2);
@@ -108,14 +114,19 @@ export function FumeWatchExperience() {
       })
       .then((data) => {
         if (controller.signal.aborted) return;
-        // Defensive client-side polygon clip so no out-of-Pakistan point can ever render
-        const clipped = (data.hotspots ?? []).filter((h) =>
+        // Defensive client-side polygon clip so no out-of-Pakistan point or cluster can ever render
+        const clippedHotspots = (data.hotspots ?? []).filter((h) =>
           isInsidePakistan(h.lng, h.lat),
+        );
+        const clippedClusters = (data.clusters ?? []).filter((c) =>
+          isInsidePakistan(c.lng, c.lat),
         );
         setFeedData({
           ...data,
-          totalDetections: clipped.length,
-          hotspots: clipped,
+          totalFires: clippedClusters.length,
+          totalDetections: clippedHotspots.length,
+          clusters: clippedClusters,
+          hotspots: clippedHotspots,
         });
         setFeedError(null);
         setFeedStatus("ready");
@@ -268,10 +279,13 @@ export function FumeWatchExperience() {
       }
       setFeedStatus("loading");
       setFeedError(null);
+      slashRef.current?.trigger(
+        city ? `${city.name.toUpperCase()} // AIRSHED` : "PAKISTAN // VIIRS",
+      );
       setPhase("flying");
       setDrawerOpen(true);
       setSelectedCityId(city?.id ?? null);
-      setSelectedHotspotId(null);
+      setSelectedClusterId(null);
       const ok = await globeRef.current?.flyToPakistan(true, city ?? null);
       setPhase(ok ? "app" : "orbit");
     },
@@ -286,7 +300,7 @@ export function FumeWatchExperience() {
     if (phase !== "app") return;
     setPhase("returning");
     setSelectedCityId(null);
-    setSelectedHotspotId(null);
+    setSelectedClusterId(null);
     setViewMode("2d");
     await globeRef.current?.returnToOrbit();
     setPhase("orbit");
@@ -295,23 +309,23 @@ export function FumeWatchExperience() {
   const handleSelectCity = useCallback(
     (city: PakistanCity) => {
       setSelectedCityId(city.id);
-      setSelectedHotspotId(null);
+      setSelectedClusterId(null);
       globeRef.current?.focusCity(city, drawerOpen);
     },
     [drawerOpen],
   );
 
-  const handleSelectHotspot = useCallback(
-    (hotspot: ViirsHotspot) => {
-      setSelectedHotspotId(hotspot.id);
-      globeRef.current?.focusHotspot(hotspot, drawerOpen);
+  const handleSelectCluster = useCallback(
+    (cluster: ClusteredFire) => {
+      setSelectedClusterId(cluster.id);
+      globeRef.current?.focusCluster(cluster, drawerOpen);
     },
     [drawerOpen],
   );
 
   const handleResetPakistan = useCallback(() => {
     setSelectedCityId(null);
-    setSelectedHotspotId(null);
+    setSelectedClusterId(null);
     globeRef.current?.resetPakistan(drawerOpen);
   }, [drawerOpen]);
 
@@ -330,33 +344,39 @@ export function FumeWatchExperience() {
     [],
   );
 
+  const allClusters = useMemo(() => feedData?.clusters ?? [], [feedData]);
   const allHotspots = useMemo(() => feedData?.hotspots ?? [], [feedData]);
   const selectedCity = useMemo(
     () => PAKISTAN_CITIES.find((c) => c.id === selectedCityId) ?? null,
     [selectedCityId],
   );
 
-  const scopedHotspots = useMemo(() => {
-    if (!selectedCity) return allHotspots;
-    return allHotspots.filter(
-      (h) =>
-        approxDistanceKm(h.lat, h.lng, selectedCity.lat, selectedCity.lng) <=
+  const scopedClusters = useMemo(() => {
+    if (!selectedCity) return allClusters;
+    return allClusters.filter(
+      (c) =>
+        approxDistanceKm(c.lat, c.lng, selectedCity.lat, selectedCity.lng) <=
         120,
     );
-  }, [allHotspots, selectedCity]);
+  }, [allClusters, selectedCity]);
 
-  const topDetections = useMemo(
-    () => scopedHotspots.slice(0, 12),
-    [scopedHotspots],
+  const topClusters = useMemo(
+    () => scopedClusters.slice(0, 15),
+    [scopedClusters],
   );
 
   const scopedPeakFrp = useMemo(() => {
-    if (!scopedHotspots.length) return 0;
-    return scopedHotspots.reduce((max, h) => (h.frp > max ? h.frp : max), 0);
-  }, [scopedHotspots]);
+    if (!scopedClusters.length) return 0;
+    return scopedClusters.reduce(
+      (max, c) => (c.frpSum > max ? c.frpSum : max),
+      0,
+    );
+  }, [scopedClusters]);
 
   return (
     <div ref={rootRef} className="min-h-screen bg-[#0b0b0a] text-[#f0ece5]">
+      <PersonaTransitionSlash ref={slashRef} />
+
       <Navbar
         inMapMode={showMapChrome}
         isBusy={phase === "flying" || phase === "returning"}
@@ -384,11 +404,12 @@ export function FumeWatchExperience() {
             ref={globeRef}
             slotRef={slotRef}
             showLiveHotspots={expanded}
+            clusters={allClusters}
             hotspots={allHotspots}
             selectedCityId={selectedCityId}
-            selectedHotspotId={selectedHotspotId}
+            selectedClusterId={selectedClusterId}
             onSelectCity={handleSelectCity}
-            onSelectHotspot={handleSelectHotspot}
+            onSelectCluster={handleSelectCluster}
           />
 
           <div ref={backdropRef} className="fw-backdrop" aria-hidden="true">
@@ -479,27 +500,34 @@ export function FumeWatchExperience() {
             </footer>
           </div>
 
-          {/* Left-docked matte obsidian sidebar with live VIIRS hotspots */}
+          {/* Persona 3/4/5 floating top-right live Pakistan date & phase HUD in map mode */}
+          {showMapChrome && (
+            <div className="fixed top-20 right-6 z-30 hidden sm:block">
+              <PersonaCalendarBadge />
+            </div>
+          )}
+
+          {/* Left-docked matte obsidian sidebar with Persona halftone header & hard offset */}
           <aside
-            className="fw-drawer cut-corner-br"
+            className="fw-drawer"
             data-visible={showMapChrome && drawerOpen}
             aria-hidden={!(showMapChrome && drawerOpen)}
             aria-label="Pakistan VIIRS hotspots sidebar"
           >
             {/* Header + Time Window Controls */}
-            <div className="flex items-center justify-between border-b border-[rgba(241,226,207,0.12)] bg-[#191715] px-4 py-3">
-              <span className="font-mono text-[10px] font-semibold tracking-[0.16em] text-[#f0ece5] uppercase">
+            <div className="persona-halftone flex items-center justify-between border-b border-[rgba(241,226,207,0.16)] bg-[#191715] px-4 py-3">
+              <span className="font-mono text-[10px] font-bold tracking-[0.16em] text-[#f0ece5] uppercase">
                 {selectedCity
                   ? `${selectedCity.name} (120 KM)`
                   : "Pakistan VIIRS"}
               </span>
               <span
-                className={`cut-slant-badge px-2 py-0.5 font-mono text-[9px] font-semibold tracking-[0.14em] uppercase ${
+                className={`cut-slant-badge px-2.5 py-0.5 font-mono text-[9px] font-bold tracking-[0.14em] uppercase ${
                   feedStatus === "ready"
                     ? "bg-[#ff6a32] text-[#0b0b0a]"
                     : feedStatus === "error"
                       ? "bg-[#8c1d18] text-[#f0ece5]"
-                      : "bg-[#24211e] text-[#c9c0b5]"
+                      : "bg-[#f0ece5] text-[#0b0b0a]"
                 }`}
               >
                 {feedStatus === "ready"
@@ -511,20 +539,24 @@ export function FumeWatchExperience() {
             </div>
 
             {/* Day Window Switcher + Refresh */}
-            <div className="flex items-center justify-between border-b border-[rgba(241,226,207,0.1)] px-4 py-2">
-              <div className="flex items-center gap-1" role="group" aria-label="Detection window">
+            <div className="flex items-center justify-between border-b border-[rgba(241,226,207,0.12)] px-4 py-2">
+              <div
+                className="flex items-center gap-1"
+                role="group"
+                aria-label="Detection window"
+              >
                 {DAY_WINDOWS.map((win) => (
                   <button
                     key={win.days}
                     type="button"
                     onClick={() => handleChangeDayRange(win.days)}
-                    className={`cursor-pointer px-2 py-1 font-mono text-[9px] tracking-[0.14em] uppercase transition-colors ${
+                    className={`cursor-pointer -skew-x-12 px-2.5 py-1 font-mono text-[9px] tracking-[0.14em] uppercase transition-colors ${
                       dayRange === win.days
-                        ? "bg-[#f0ece5] text-[#0b0b0a] font-semibold"
+                        ? "bg-[#f0ece5] text-[#0b0b0a] font-bold"
                         : "text-[#8d877f] hover:text-[#f0ece5]"
                     }`}
                   >
-                    {win.label}
+                    <span className="inline-block skew-x-12">{win.label}</span>
                   </button>
                 ))}
               </div>
@@ -533,33 +565,33 @@ export function FumeWatchExperience() {
                 type="button"
                 onClick={handleRefreshFeed}
                 disabled={feedStatus === "loading"}
-                className="cursor-pointer font-mono text-[9px] tracking-[0.14em] text-[#ff7a45] uppercase transition-colors hover:text-[#ffa078] disabled:opacity-40"
+                className="cursor-pointer font-mono text-[9px] font-semibold tracking-[0.14em] text-[#ff7a45] uppercase transition-colors hover:text-[#ffa078] disabled:opacity-40"
               >
                 {feedStatus === "loading" ? "Loading…" : "Refresh ↻"}
               </button>
             </div>
 
-            {/* Real Live VIIRS Metrics */}
-            <div className="grid grid-cols-2 divide-x divide-[rgba(241,226,207,0.1)] border-b border-[rgba(241,226,207,0.1)]">
-              <div className="px-4 py-3">
-                <div className="font-mono text-[9px] tracking-[0.14em] text-[#8d877f] uppercase">
-                  VIIRS Hotspots
+            {/* Real Live VIIRS Metrics — Persona angled cutout plates in Button.jsx jet-black + ember hues */}
+            <div className="persona-stripe-bg grid grid-cols-2 gap-3 border-b border-white/10 px-4 py-3.5">
+              <div className="-rotate-1 border border-white/15 bg-black px-3 py-2 persona-hard-shadow-sm">
+                <div className="font-mono text-[8px] font-semibold tracking-[0.16em] text-[#fdba74]/80 uppercase">
+                  Clustered Fires
                 </div>
-                <div className="mt-1 font-mono text-2xl font-medium tracking-tight text-[#f0ece5]">
+                <div className="mt-0.5 font-mono text-2xl font-bold tracking-tight text-[#f0ece5]">
                   {feedStatus === "ready"
-                    ? scopedHotspots.length.toLocaleString()
+                    ? scopedClusters.length.toLocaleString()
                     : "—"}
                 </div>
               </div>
-              <div className="px-4 py-3">
-                <div className="font-mono text-[9px] tracking-[0.14em] text-[#8d877f] uppercase">
-                  Peak FRP
+              <div className="rotate-1 border border-[#fb923c]/40 bg-black px-3 py-2 persona-hard-shadow-bone">
+                <div className="font-mono text-[8px] font-semibold tracking-[0.16em] text-[#fb923c] uppercase">
+                  Peak Fire FRP
                 </div>
-                <div className="mt-1 font-mono text-2xl font-medium tracking-tight text-[#ff7a45]">
+                <div className="mt-0.5 font-mono text-2xl font-bold tracking-tight text-[#ff6a32]">
                   {feedStatus === "ready" && scopedPeakFrp > 0
                     ? `${scopedPeakFrp.toFixed(1)}`
                     : "—"}
-                  <span className="ml-1 text-[11px] font-normal text-[#8d877f]">
+                  <span className="ml-1 text-[10px] font-medium text-[#fdba74]/75">
                     MW
                   </span>
                 </div>
@@ -595,29 +627,29 @@ export function FumeWatchExperience() {
                 onSelectCity={handleSelectCity}
               />
 
-              {/* Top Live VIIRS Detections */}
+              {/* Top Clustered Fires */}
               <div className="mt-5 mb-2 flex items-center justify-between border-t border-[rgba(241,226,207,0.1)] pt-4 font-mono text-[9px] tracking-[0.14em] text-[#71695f] uppercase">
-                <span>Top VIIRS Detections</span>
-                <span>FRP</span>
+                <span>Clustered Fire Events</span>
+                <span>Total FRP</span>
               </div>
 
-              {feedStatus === "loading" && !topDetections.length ? (
+              {feedStatus === "loading" && !topClusters.length ? (
                 <p className="py-4 font-mono text-[10px] text-[#8d877f]">
-                  Fetching live VIIRS passes from NASA FIRMS…
+                  Clustering live VIIRS detections…
                 </p>
-              ) : topDetections.length === 0 ? (
+              ) : topClusters.length === 0 ? (
                 <p className="py-4 font-mono text-[10px] text-[#8d877f]">
-                  No nominal/high-confidence VIIRS detections in this window.
+                  No clustered VIIRS fire events in this window.
                 </p>
               ) : (
                 <ul className="divide-y divide-[rgba(241,226,207,0.08)]">
-                  {topDetections.map((hotspot) => {
-                    const isSelected = hotspot.id === selectedHotspotId;
+                  {topClusters.map((cluster) => {
+                    const isSelected = cluster.id === selectedClusterId;
                     return (
-                      <li key={hotspot.id}>
+                      <li key={cluster.id}>
                         <button
                           type="button"
-                          onClick={() => handleSelectHotspot(hotspot)}
+                          onClick={() => handleSelectCluster(cluster)}
                           className={`flex w-full cursor-pointer items-center justify-between py-2.5 text-left transition-colors ${
                             isSelected
                               ? "text-[#ff7a45]"
@@ -625,22 +657,29 @@ export function FumeWatchExperience() {
                           }`}
                         >
                           <div className="min-w-0 pr-2">
-                            <div className="truncate font-mono text-[11px]">
-                              {hotspot.lat.toFixed(3)}&deg;N,{" "}
-                              {hotspot.lng.toFixed(3)}&deg;E
+                            <div className="flex items-center gap-2 font-mono text-[11px]">
+                              <span className="font-semibold text-[#fdba74]">
+                                #{cluster.fireNumber}
+                              </span>
+                              <span className="truncate">
+                                {cluster.distanceKm} km {cluster.nearestCityName}
+                              </span>
                             </div>
                             <div className="mt-0.5 truncate font-mono text-[9px] text-[#8d877f]">
-                              {hotspot.distanceKm} km {hotspot.nearestCityName}{" "}
-                              &middot; {hotspot.satellite} &middot;{" "}
-                              {hotspot.acqTime}
+                              {cluster.detectionCount} det &middot;{" "}
+                              {cluster.passCount} pass &middot;{" "}
+                              {cluster.areaKm2.toFixed(2)} km&sup2;
+                              {cluster.durationHours > 0
+                                ? ` · ${cluster.durationHours}h`
+                                : ""}
                             </div>
                           </div>
                           <div className="shrink-0 text-right font-mono">
-                            <div className="text-[11px] font-semibold text-[#ff7a45]">
-                              {hotspot.frp.toFixed(1)} MW
+                            <div className="text-[11px] font-semibold text-[#ff6a32]">
+                              {cluster.frpSum.toFixed(1)} MW
                             </div>
                             <div className="text-[8px] tracking-wider text-[#71695f] uppercase">
-                              {hotspot.confidence}
+                              Peak {cluster.peakFrp.toFixed(0)}
                             </div>
                           </div>
                         </button>
@@ -652,11 +691,15 @@ export function FumeWatchExperience() {
             </div>
 
             <div className="flex items-center justify-between border-t border-[rgba(241,226,207,0.1)] bg-[#191715] px-4 py-2.5 font-mono text-[9px] tracking-[0.12em] text-[#8d877f] uppercase">
-              <span>VIIRS 375M ONLY</span>
+              <span>
+                {feedData?.totalDetections
+                  ? `${feedData.totalDetections} VIIRS PIXELS`
+                  : "VIIRS 375M ONLY"}
+              </span>
               <span className="text-[#3fb68b]">
-                {feedData?.satellites?.length
-                  ? feedData.satellites.join(" · ")
-                  : "NASA FIRMS"}
+                {feedData?.trackerSource === "fire-watch-api"
+                  ? "TRACKER API"
+                  : "1.5KM / 36H CLUSTER"}
               </span>
             </div>
           </aside>
