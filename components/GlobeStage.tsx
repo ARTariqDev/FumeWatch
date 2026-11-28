@@ -10,7 +10,7 @@ import {
 import gsap from "gsap";
 import type mapboxgl from "mapbox-gl";
 import type { ClusteredFire, ViirsHotspot } from "@/lib/firms-viirs";
-import type { PredictionGeoJson } from "@/lib/fire-models";
+import type { Pm25GridGeoJson, PredictionGeoJson } from "@/lib/fire-models";
 import { PAKISTAN_BOUNDARY_GEOJSON } from "@/lib/pakistan-geo";
 import { PREVIEW_HOTSPOTS_GEOJSON } from "@/lib/preview-hotspots";
 
@@ -89,6 +89,7 @@ export const PAKISTAN_CITIES: PakistanCity[] = [
 ];
 
 export type MapViewMode = "2d" | "3d";
+export type Pm25DisplayMetric = "delta" | "predicted";
 
 export interface GlobeStageHandle {
   flyToPakistan: (
@@ -110,6 +111,8 @@ interface GlobeStageProps {
   clusterColors?: Record<string, string>;
   hotspotColors?: Record<string, string>;
   predictionGeoJson?: PredictionGeoJson | null;
+  pm25Grid?: Pm25GridGeoJson | null;
+  pm25Metric?: Pm25DisplayMetric;
   selectedCityId: string | null;
   selectedClusterId: string | null;
   onSelectCity: (city: PakistanCity) => void;
@@ -488,6 +491,56 @@ function buildClustersFootprintsGeoJson(
 
 const EMPTY_FC = { type: "FeatureCollection" as const, features: [] };
 
+const PM25_DELTA_COLOR_EXPR: mapboxgl.Expression = [
+  "case",
+  ["==", ["get", "predicted_pm25_change"], null],
+  "rgba(0,0,0,0)",
+  [
+    "interpolate",
+    ["linear"],
+    ["coalesce", ["get", "predicted_pm25_change"], 0],
+    -40,
+    "#0369a1",
+    -15,
+    "#0284c7",
+    -4,
+    "#38bdf8",
+    0,
+    "rgba(20, 19, 17, 0.08)",
+    4,
+    "#fde047",
+    15,
+    "#fb923c",
+    30,
+    "#ef4444",
+    60,
+    "#c026d3",
+  ],
+];
+
+const PM25_PREDICTED_COLOR_EXPR: mapboxgl.Expression = [
+  "case",
+  ["==", ["get", "predicted_pm25"], null],
+  "rgba(0,0,0,0)",
+  [
+    "interpolate",
+    ["linear"],
+    ["coalesce", ["get", "predicted_pm25"], 0],
+    0,
+    "#22c55e",
+    35,
+    "#84cc16",
+    55,
+    "#facc15",
+    150,
+    "#fb923c",
+    250,
+    "#ef4444",
+    350,
+    "#c026d3",
+  ],
+];
+
 const CITY_REGION_RADIUS_KM = 120;
 
 function buildSelectedCityRegionGeoJson(
@@ -576,6 +629,8 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       clusterColors,
       hotspotColors,
       predictionGeoJson,
+      pm25Grid,
+      pm25Metric = "delta",
       selectedCityId,
       selectedClusterId,
       onSelectCity,
@@ -620,6 +675,8 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
     const predictionGeoJsonRef = useRef<PredictionGeoJson | null | undefined>(
       predictionGeoJson,
     );
+    const pm25GridRef = useRef<Pm25GridGeoJson | null | undefined>(pm25Grid);
+    const pm25MetricRef = useRef<Pm25DisplayMetric>(pm25Metric);
     const onSelectCityRef = useRef(onSelectCity);
     const onSelectClusterRef = useRef(onSelectCluster);
 
@@ -634,6 +691,8 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       showLiveRef.current = showLiveHotspots;
       selectedCityIdRef.current = selectedCityId;
       predictionGeoJsonRef.current = predictionGeoJson;
+      pm25GridRef.current = pm25Grid;
+      pm25MetricRef.current = pm25Metric;
       const map = mapRef.current;
       if (!map || !map.isStyleLoaded()) return;
 
@@ -705,12 +764,36 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
         );
       }
 
+      const pm25Source = map.getSource("viirs-pm25-grid") as
+        | mapboxgl.GeoJSONSource
+        | undefined;
+      if (pm25Source) {
+        pm25Source.setData(
+          showLiveHotspots && pm25Grid?.features?.length
+            ? (pm25Grid as unknown as Parameters<
+                mapboxgl.GeoJSONSource["setData"]
+              >[0])
+            : EMPTY_FC,
+        );
+      }
+
+      if (map.getLayer("pm25-grid-fill")) {
+        map.setPaintProperty(
+          "pm25-grid-fill",
+          "fill-color",
+          pm25Metric === "predicted"
+            ? PM25_PREDICTED_COLOR_EXPR
+            : PM25_DELTA_COLOR_EXPR,
+        );
+      }
+
       const vis = showLiveHotspots ? "visible" : "none";
       for (const layerId of [
         "pakistan-boundary-fill",
         "pakistan-boundary-line",
         "selected-city-region-fill",
         "selected-city-region-line",
+        "pm25-grid-fill",
         "viirs-footprints-fill",
         "viirs-footprints-line",
         "viirs-pass-trail-line",
@@ -750,6 +833,8 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
       clusterColors,
       hotspotColors,
       predictionGeoJson,
+      pm25Grid,
+      pm25Metric,
       selectedCityId,
       showLiveHotspots,
     ]);
@@ -1014,6 +1099,36 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                     "line-width": 1.8,
                     "line-opacity": 0.88,
                     "line-dasharray": [4, 2],
+                  },
+                });
+              }
+
+              // 1 km × 1 km 24h PM2.5 Forecast Grid (within 25 km of selected fire via POST /predict/pm25)
+              if (!map.getSource("viirs-pm25-grid")) {
+                map.addSource("viirs-pm25-grid", {
+                  type: "geojson",
+                  data:
+                    showLiveRef.current && pm25GridRef.current?.features?.length
+                      ? (pm25GridRef.current as unknown as mapboxgl.GeoJSONSourceSpecification["data"])
+                      : EMPTY_FC,
+                });
+              }
+
+              if (!map.getLayer("pm25-grid-fill")) {
+                map.addLayer({
+                  id: "pm25-grid-fill",
+                  type: "fill",
+                  source: "viirs-pm25-grid",
+                  layout: {
+                    visibility: showLiveRef.current ? "visible" : "none",
+                  },
+                  paint: {
+                    "fill-color":
+                      pm25MetricRef.current === "predicted"
+                        ? PM25_PREDICTED_COLOR_EXPR
+                        : PM25_DELTA_COLOR_EXPR,
+                    "fill-opacity": 0.48,
+                    "fill-outline-color": "rgba(11, 11, 10, 0.14)",
                   },
                 });
               }
@@ -1665,6 +1780,64 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
                 popupRef.current?.remove();
               });
 
+              // Interactive hover popup for 1 km PM2.5 grid cells
+              map.on("mousemove", "pm25-grid-fill", (e) => {
+                if (modeRef.current !== "app" || !popupRef.current) return;
+                // Don't override fire circle popup when cursor is directly over a fire cluster
+                const overFire = map.queryRenderedFeatures(e.point, {
+                  layers: ["viirs-clusters-core"],
+                });
+                if (overFire.length > 0) return;
+
+                const feature = e.features?.[0] as
+                  | {
+                      properties?: {
+                        predicted_pm25_change?: number | null;
+                        current_pm25?: number | null;
+                        predicted_pm25?: number | null;
+                        current_pm25_source?: string;
+                        experimental?: boolean;
+                        n_sensors_used?: number;
+                        nearest_sensor_km?: number | null;
+                        sensor_network?: string | null;
+                        distance_to_fire_km?: number;
+                      };
+                    }
+                  | undefined;
+                const p = feature?.properties;
+                if (!p || p.predicted_pm25_change === null || p.predicted_pm25_change === undefined) {
+                  return;
+                }
+                const delta = Number(p.predicted_pm25_change);
+                const cur = Number(p.current_pm25);
+                const pred = Number(p.predicted_pm25);
+                if (!Number.isFinite(delta) || !Number.isFinite(cur) || !Number.isFinite(pred)) {
+                  return;
+                }
+                const deltaSign = delta >= 0 ? "+" : "";
+                const deltaColor = delta > 2 ? "#fb923c" : delta < -2 ? "#38bdf8" : "#f0ece5";
+                const srcLabel =
+                  p.current_pm25_source === "cams"
+                    ? "CAMS (Experimental)"
+                    : `${p.sensor_network || "OpenAQ"} · ${Number(p.n_sensors_used || 0)} sensors`;
+                const html = `
+                  <div class="fw-popup-body">
+                    <div class="fw-popup-head">
+                      <span>24H PM2.5 CELL (1 KM)</span>
+                      <span style="color:${deltaColor};font-weight:700;">${deltaSign}${delta.toFixed(1)} µg/m³</span>
+                    </div>
+                    <div class="fw-popup-frp">${pred.toFixed(1)} <span>µg/m³ (+24H)</span></div>
+                    <div class="fw-popup-meta">Now ${cur.toFixed(1)} µg/m³ &middot; ${Number(p.distance_to_fire_km || 0).toFixed(1)} km from fire</div>
+                    <div class="fw-popup-city">${escapeHtml(srcLabel)}</div>
+                  </div>
+                `;
+                popupRef.current.setLngLat(e.lngLat).setHTML(html).addTo(map);
+              });
+
+              map.on("mouseleave", "pm25-grid-fill", () => {
+                popupRef.current?.remove();
+              });
+
               map.on("click", "viirs-clusters-core", (e) => {
                 if (modeRef.current !== "app") return;
                 const feature = e.features?.[0] as
@@ -2012,7 +2185,7 @@ export const GlobeStage = forwardRef<GlobeStageHandle, GlobeStageProps>(
           gsap.killTweensOf(cameraRef.current);
           const pad = getAppPadding(drawerOpen);
           const targetZoom =
-            cluster.areaKm2 > 4 ? 10.6 : cluster.areaKm2 > 1 ? 11.4 : 12.2;
+            cluster.areaKm2 > 4 ? 9.5 : cluster.areaKm2 > 1 ? 9.8 : 10.1;
           map.easeTo({
             center: [cluster.lng, cluster.lat],
             zoom: targetZoom,

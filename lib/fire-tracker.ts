@@ -16,6 +16,14 @@ export interface ContextDetection {
   pass_id: number;
 }
 
+export interface Pm25ContextDetection {
+  lat: number;
+  lon: number;
+  frp: number;
+  acq_date: string;
+  acq_time: number;
+}
+
 export interface BackendFireSummary {
   fire_final: number | string;
   lat: number;
@@ -102,6 +110,7 @@ export interface TrackingResult {
   trackerSource: "fire-watch-api" | "local-spatiotemporal";
   clusters: ClusteredFire[];
   contextDetections: ContextDetection[];
+  pm25ContextDetections: Pm25ContextDetection[];
 }
 
 const EARTH_RADIUS_KM = 6371.0088;
@@ -389,24 +398,48 @@ export function clusterViirsLocally(
 
 function extractContextDetections(
   clusters: ClusteredFire[],
-): ContextDetection[] {
-  const ctx: ContextDetection[] = [];
+): {
+  contextDetections: ContextDetection[];
+  pm25ContextDetections: Pm25ContextDetection[];
+} {
+  const contextDetections: ContextDetection[] = [];
+  const pm25ContextDetections: Pm25ContextDetection[] = [];
   for (const c of clusters) {
     for (const d of c.rawFireEvent?.detections ?? []) {
       const lat = Number(d.lat ?? d.latitude);
       const lon = Number(d.lon ?? d.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
       const passId = Number(d.pass_id);
-      if (Number.isFinite(lat) && Number.isFinite(lon) && Number.isFinite(passId)) {
-        ctx.push({ lat, lon, pass_id: passId });
+      if (Number.isFinite(passId)) {
+        contextDetections.push({ lat, lon, pass_id: passId });
+      }
+      const acqDate =
+        typeof d.acq_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d.acq_date)
+          ? d.acq_date
+          : typeof d.acq_datetime_utc === "string"
+            ? d.acq_datetime_utc.slice(0, 10)
+            : "";
+      const rawTime =
+        typeof d.acq_time === "number"
+          ? d.acq_time
+          : Number(String(d.acq_time ?? "").replace(/[:\sA-Z]/g, ""));
+      if (acqDate) {
+        pm25ContextDetections.push({
+          lat,
+          lon,
+          frp: Number(d.frp) || 0,
+          acq_date: acqDate,
+          acq_time: Number.isFinite(rawTime) ? rawTime : 0,
+        });
       }
     }
   }
-  return ctx;
+  return { contextDetections, pm25ContextDetections };
 }
 
 /**
- * Primary modis-viirs clustering flow: sends VIIRS-only hotspots to FIRE_API_URL/track_fires,
- * falling back cleanly to the identical local spatiotemporal tracker if unreachable.
+ * Primary fume_Detection clustering flow: sends VIIRS-only hotspots to FUME_API_URL/track_fires,
+ * falling back cleanly to the local spatiotemporal tracker if unreachable.
  */
 export async function trackViirsFires(
   hotspots: ViirsHotspot[],
@@ -416,10 +449,13 @@ export async function trackViirsFires(
       trackerSource: "local-spatiotemporal",
       clusters: [],
       contextDetections: [],
+      pm25ContextDetections: [],
     };
   }
 
-  const apiBase = process.env.FIRE_API_URL?.trim()?.replace(/\/+$/, "");
+  const apiBase = (
+    process.env.FUME_API_URL?.trim() || process.env.FIRE_API_URL?.trim()
+  )?.replace(/\/+$/, "");
   if (apiBase) {
     try {
       const payloadHotspots = hotspots.map((h) => ({
@@ -521,26 +557,30 @@ export async function trackViirsFires(
                 b.frpSum - a.frpSum || b.detectionCount - a.detectionCount,
             );
             const ranked = mapped.map((c, i) => ({ ...c, fireNumber: i + 1 }));
+            const extracted = extractContextDetections(ranked);
             return {
               trackerSource: "fire-watch-api",
               clusters: ranked,
-              contextDetections: extractContextDetections(ranked),
+              contextDetections: extracted.contextDetections,
+              pm25ContextDetections: extracted.pm25ContextDetections,
             };
           }
         }
       }
     } catch (error) {
       console.warn(
-        "FIRE_API_URL /track_fires unavailable, using local spatiotemporal tracker:",
+        "FUME_API_URL /track_fires unavailable, using local spatiotemporal tracker:",
         error instanceof Error ? error.message : error,
       );
     }
   }
 
   const localClusters = clusterViirsLocally(hotspots);
+  const extracted = extractContextDetections(localClusters);
   return {
     trackerSource: "local-spatiotemporal",
     clusters: localClusters,
-    contextDetections: extractContextDetections(localClusters),
+    contextDetections: extracted.contextDetections,
+    pm25ContextDetections: extracted.pm25ContextDetections,
   };
 }

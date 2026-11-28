@@ -1,13 +1,25 @@
 "use client";
 
 import type { ClusteredFire } from "@/lib/firms-viirs";
-import type { FireModelsResponse } from "@/lib/fire-models";
+import type {
+  FireModelsResponse,
+  Pm25PredictionResponse,
+} from "@/lib/fire-models";
+import type { Pm25DisplayMetric } from "./GlobeStage";
 
 interface FireModelInspectorProps {
   cluster: ClusteredFire;
   models: FireModelsResponse | null;
   loading: boolean;
   error: string | null;
+  pm25: Pm25PredictionResponse | null;
+  pm25Loading: boolean;
+  pm25Error: string | null;
+  showPm25Grid: boolean;
+  pm25Metric: Pm25DisplayMetric;
+  onTogglePm25Grid: () => void;
+  onChangePm25Metric: (metric: Pm25DisplayMetric) => void;
+  onRetryPm25: () => void;
   onClose: () => void;
   onRetry: () => void;
 }
@@ -81,6 +93,14 @@ export function FireModelInspector({
   models,
   loading,
   error,
+  pm25,
+  pm25Loading,
+  pm25Error,
+  showPm25Grid,
+  pm25Metric,
+  onTogglePm25Grid,
+  onChangePm25Metric,
+  onRetryPm25,
   onClose,
   onRetry,
 }: FireModelInspectorProps) {
@@ -368,6 +388,174 @@ export function FireModelInspector({
           </div>
         </div>
       )}
+
+      {/* 24h PM2.5 Plume Forecast (Random Forest · 1 km Grid within 25 km · POST /predict/pm25) */}
+      <div className="border border-[#38bdf8]/35 bg-[#121110] p-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-mono text-[9px] font-bold tracking-[0.14em] text-[#38bdf8] uppercase">
+            24h PM2.5 Plume (25 km)
+          </span>
+          <button
+            type="button"
+            onClick={onTogglePm25Grid}
+            className={`cursor-pointer cut-slant-badge px-2 py-0.5 font-mono text-[8px] font-bold tracking-[0.1em] uppercase transition-colors ${
+              showPm25Grid
+                ? "bg-[#38bdf8] text-[#0b0b0a]"
+                : "bg-black text-[#9a9186] border border-white/15 hover:text-white"
+            }`}
+          >
+            {showPm25Grid ? "Grid ON" : "Grid OFF"}
+          </button>
+        </div>
+
+        {pm25Loading && !pm25 && (
+          <p className="mt-2 font-mono text-[9px] text-[#9a9186]">
+            Computing 1 km × 1 km PM2.5 forecast (OpenAQ / CAMS)…
+          </p>
+        )}
+
+        {pm25Error && !pm25Loading && !pm25 && (
+          <div className="mt-2 space-y-1.5 font-mono text-[9px] text-[#f4b3aa]">
+            <p>{pm25Error}</p>
+            <button
+              type="button"
+              onClick={onRetryPm25}
+              className="cursor-pointer border border-[#38bdf8]/50 bg-[#38bdf8]/15 px-2 py-0.5 text-[8px] font-bold text-white uppercase hover:bg-[#38bdf8] hover:text-black"
+            >
+              Retry PM2.5
+            </button>
+          </div>
+        )}
+
+        {pm25 && (
+          <div className="mt-2.5 space-y-2">
+            {/* Metric switcher: ΔPM2.5 24h vs Forecast PM2.5 */}
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                onClick={() => onChangePm25Metric("delta")}
+                className={`cursor-pointer px-2 py-1 font-mono text-[8px] font-bold tracking-[0.1em] uppercase transition-colors ${
+                  pm25Metric === "delta"
+                    ? "bg-[#ff6a32] text-white"
+                    : "bg-black text-[#8d877f] border border-white/10 hover:text-white"
+                }`}
+              >
+                &Delta;PM2.5 (24h)
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangePm25Metric("predicted")}
+                className={`cursor-pointer px-2 py-1 font-mono text-[8px] font-bold tracking-[0.1em] uppercase transition-colors ${
+                  pm25Metric === "predicted"
+                    ? "bg-[#ff6a32] text-white"
+                    : "bg-black text-[#8d877f] border border-white/10 hover:text-white"
+                }`}
+              >
+                Forecast PM2.5
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 font-mono text-[8px]">
+              <div className="border border-white/10 bg-black/70 px-2 py-1">
+                <span className="block text-[#756d63] uppercase">
+                  Peak &Delta;PM2.5
+                </span>
+                <span
+                  className={`text-[10px] font-bold ${
+                    (pm25.summary.peakDelta ?? 0) > 0
+                      ? "text-[#fb923c]"
+                      : "text-[#38bdf8]"
+                  }`}
+                >
+                  {pm25.summary.peakDelta !== null
+                    ? `${pm25.summary.peakDelta >= 0 ? "+" : ""}${pm25.summary.peakDelta.toFixed(1)} µg/m³`
+                    : "—"}
+                </span>
+              </div>
+              <div className="border border-white/10 bg-black/70 px-2 py-1">
+                <span className="block text-[#756d63] uppercase">
+                  Peak +24h PM2.5
+                </span>
+                <span className="text-[10px] font-bold text-white">
+                  {pm25.summary.peakPredictedPm25 !== null
+                    ? `${pm25.summary.peakPredictedPm25.toFixed(1)} µg/m³`
+                    : "—"}
+                </span>
+              </div>
+              <div className="border border-white/10 bg-black/70 px-2 py-1">
+                <span className="block text-[#756d63] uppercase">
+                  Mean &Delta;PM2.5
+                </span>
+                <span className="text-white">
+                  {pm25.summary.meanDelta !== null
+                    ? `${pm25.summary.meanDelta >= 0 ? "+" : ""}${pm25.summary.meanDelta.toFixed(1)} µg/m³`
+                    : "—"}
+                </span>
+              </div>
+              <div className="border border-white/10 bg-black/70 px-2 py-1">
+                <span className="block text-[#756d63] uppercase">
+                  Now Mean PM2.5
+                </span>
+                <span className="text-white">
+                  {pm25.summary.meanCurrentPm25 !== null
+                    ? `${pm25.summary.meanCurrentPm25.toFixed(1)} µg/m³`
+                    : "—"}
+                </span>
+              </div>
+            </div>
+
+            {/* Color Scale Bar */}
+            <div>
+              <div
+                className="h-1.5 w-full"
+                style={{
+                  background:
+                    pm25Metric === "delta"
+                      ? "linear-gradient(90deg, #0369a1 0%, #38bdf8 30%, #262320 48%, #fde047 62%, #fb923c 76%, #ef4444 88%, #c026d3 100%)"
+                      : "linear-gradient(90deg, #22c55e 0%, #facc15 28%, #fb923c 55%, #ef4444 78%, #c026d3 100%)",
+                }}
+              />
+              <div className="mt-0.5 flex justify-between font-mono text-[7px] text-[#8d877f]">
+                {pm25Metric === "delta" ? (
+                  <>
+                    <span>-40 (Cleaner)</span>
+                    <span>0</span>
+                    <span>+60 µg/m³</span>
+                  </>
+                ) : (
+                  <>
+                    <span>0</span>
+                    <span>55</span>
+                    <span>150</span>
+                    <span>350+ µg/m³</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Data Source Info */}
+            <div className="border-t border-white/10 pt-1.5 font-mono text-[8px] text-[#9a9186]">
+              <div>
+                {pm25.summary.validCells.toLocaleString()} /{" "}
+                {pm25.summary.totalCells.toLocaleString()} cells (1 km grid)
+                {pm25.summary.dominantNetwork
+                  ? ` · ${pm25.summary.dominantNetwork}`
+                  : ""}
+                {pm25.summary.nearestSensorKm !== null
+                  ? ` (${pm25.summary.nearestSensorKm} km)`
+                  : ""}
+              </div>
+              {pm25.summary.experimentalCells > 0 && (
+                <div className="mt-0.5 text-[#fdba74]">
+                  {pm25.summary.experimentalCells === pm25.summary.totalCells
+                    ? "CAMS baseline (experimental · no OpenAQ sensor within 50 km)"
+                    : `${pm25.summary.experimentalCells} cells use CAMS baseline (experimental)`}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Land Cover Mix */}
       {lcTotal > 0 && (

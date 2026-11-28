@@ -4,6 +4,7 @@ import {
   trackViirsFires,
   type ClusteredFire,
   type ContextDetection,
+  type Pm25ContextDetection,
 } from "./fire-tracker";
 import {
   calculateHazardsForViirsClusters,
@@ -11,7 +12,7 @@ import {
   type PredictionGeoJson,
 } from "./fire-models";
 
-export type { ClusteredFire, ContextDetection };
+export type { ClusteredFire, ContextDetection, Pm25ContextDetection };
 
 export interface ViirsHotspot {
   id: string;
@@ -50,6 +51,7 @@ export interface ViirsHotspotsPayload {
   clusters: ClusteredFire[];
   hotspots: ViirsHotspot[];
   contextDetections: ContextDetection[];
+  pm25ContextDetections: Pm25ContextDetection[];
   predictionGeoJson: PredictionGeoJson | null;
 }
 
@@ -401,15 +403,18 @@ async function fetchPakistanViirsHotspotsUncached(
   let peakFrp = 0;
   let totalFrp = 0;
 
-  // Cluster raw VIIRS pixels into tracked fire events (same approach as modis-viirs)
-  const { trackerSource, clusters: rawClusters, contextDetections } =
-    await trackViirsFires(hotspots);
+  // Cluster raw VIIRS pixels into tracked fire events via fume_Detection /track_fires
+  const {
+    trackerSource,
+    clusters: rawClusters,
+    contextDetections,
+    pm25ContextDetections,
+  } = await trackViirsFires(hotspots);
 
-  // Run /predict_all first, then gentle concurrency=4 hazard batch so we never overwhelm Azure Container Apps
+  // Run batch /predict/expansion + /predict/expansion-area first, then gentle concurrency=4 /predict/hazard batch
   const { byId: predictionsById, geojson: predictionGeoJson } =
     await predictAllViirsClusters(rawClusters, contextDetections, {
       maxEvents: 60,
-      dataSource: "NRT",
     });
   const hazardsById = await calculateHazardsForViirsClusters(rawClusters, {
     concurrency: 4,
@@ -471,6 +476,7 @@ async function fetchPakistanViirsHotspotsUncached(
     clusters,
     hotspots,
     contextDetections,
+    pm25ContextDetections,
     predictionGeoJson,
   };
 }

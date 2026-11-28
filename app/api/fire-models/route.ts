@@ -31,7 +31,6 @@ export async function POST(request: NextRequest) {
       {
         includeHazard: body.include_hazard ?? true,
         includePrediction: body.include_prediction ?? true,
-        dataSource: body.data_source || "NRT",
       },
     );
 
