@@ -10,6 +10,7 @@ import {
   getHazardRatingColor,
   HAZARD_RATING_LEGEND,
   type FireModelsResponse,
+  type Pm25PredictionResponse,
   type PredictionGeoJson,
 } from "@/lib/fire-models";
 import { isInsidePakistan } from "@/lib/pakistan-geo";
@@ -21,6 +22,7 @@ import {
   type GlobeStageHandle,
   type MapViewMode,
   type PakistanCity,
+  type Pm25DisplayMetric,
 } from "./GlobeStage";
 import { Navbar } from "./Navbar";
 import { AirshedPipelineSection } from "./AirshedPipelineSection";
@@ -147,6 +149,14 @@ export function FumeWatchExperience() {
   const [modelLoadingId, setModelLoadingId] = useState<string | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const modelAbortRef = useRef<AbortController | null>(null);
+  const [pm25Cache, setPm25Cache] = useState<
+    Record<string, Pm25PredictionResponse>
+  >({});
+  const [pm25LoadingId, setPm25LoadingId] = useState<string | null>(null);
+  const [pm25Error, setPm25Error] = useState<string | null>(null);
+  const [showPm25Grid, setShowPm25Grid] = useState<boolean>(true);
+  const [pm25Metric, setPm25Metric] = useState<Pm25DisplayMetric>("delta");
+  const pm25AbortRef = useRef<AbortController | null>(null);
 
   const expanded = phase === "flying" || phase === "app";
   const showMapChrome = phase === "app";
@@ -600,21 +610,72 @@ export function FumeWatchExperience() {
     [feedData, modelCache],
   );
 
+  const fetchPm25ForCluster = useCallback(
+    async (cluster: ClusteredFire, force = false) => {
+      if (!force && pm25Cache[cluster.id]) {
+        setPm25Error(null);
+        setPm25LoadingId(null);
+        return;
+      }
+      pm25AbortRef.current?.abort();
+      const controller = new AbortController();
+      pm25AbortRef.current = controller;
+
+      setPm25LoadingId(cluster.id);
+      setPm25Error(null);
+
+      try {
+        const res = await fetch("/api/pm25", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            fire_event: cluster.rawFireEvent,
+            context_detections: feedData?.pm25ContextDetections ?? [],
+          }),
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        const data = (await res.json()) as Pm25PredictionResponse & {
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        if (controller.signal.aborted) return;
+        setPm25Cache((prev) => ({ ...prev, [cluster.id]: data }));
+        setPm25LoadingId(null);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setPm25Error(
+          err instanceof Error
+            ? err.message
+            : "Failed to compute 24h PM2.5 grid",
+        );
+        setPm25LoadingId(null);
+      }
+    },
+    [feedData, pm25Cache],
+  );
+
   const handleSelectCluster = useCallback(
     (cluster: ClusteredFire) => {
       setSelectedClusterId(cluster.id);
       setDrawerOpen(true);
       globeRef.current?.focusCluster(cluster, true);
       void fetchModelsForCluster(cluster);
+      void fetchPm25ForCluster(cluster);
     },
-    [fetchModelsForCluster],
+    [fetchModelsForCluster, fetchPm25ForCluster],
   );
 
   const handleClearCluster = useCallback(() => {
     modelAbortRef.current?.abort();
+    pm25AbortRef.current?.abort();
     setSelectedClusterId(null);
     setModelLoadingId(null);
     setModelError(null);
+    setPm25LoadingId(null);
+    setPm25Error(null);
   }, []);
 
   const handleResetPakistan = useCallback(() => {
@@ -803,6 +864,11 @@ export function FumeWatchExperience() {
   const activeModels = selectedCluster
     ? (modelCache[selectedCluster.id] ?? null)
     : null;
+  const activePm25 = selectedCluster
+    ? (pm25Cache[selectedCluster.id] ?? null)
+    : null;
+  const activePm25Grid =
+    showPm25Grid && activePm25 ? activePm25.geojson : null;
 
   // Combine batch /predict_all expansion polygons for all visible fires + any fresh on-demand selection
   const visiblePredictionGeoJson = useMemo<PredictionGeoJson | null>(() => {
@@ -874,6 +940,8 @@ export function FumeWatchExperience() {
             clusterColors={clusterColors}
             hotspotColors={hotspotColors}
             predictionGeoJson={visiblePredictionGeoJson}
+            pm25Grid={activePm25Grid}
+            pm25Metric={pm25Metric}
             selectedCityId={selectedCityId}
             selectedClusterId={selectedClusterId}
             onSelectCity={handleSelectCity}
@@ -1209,6 +1277,14 @@ export function FumeWatchExperience() {
                   models={activeModels}
                   loading={modelLoadingId === selectedCluster.id}
                   error={modelError}
+                  pm25={activePm25}
+                  pm25Loading={pm25LoadingId === selectedCluster.id}
+                  pm25Error={pm25Error}
+                  showPm25Grid={showPm25Grid}
+                  pm25Metric={pm25Metric}
+                  onTogglePm25Grid={() => setShowPm25Grid((prev) => !prev)}
+                  onChangePm25Metric={setPm25Metric}
+                  onRetryPm25={() => void fetchPm25ForCluster(selectedCluster, true)}
                   onClose={handleClearCluster}
                   onRetry={() => void fetchModelsForCluster(selectedCluster, true)}
                 />
@@ -1241,7 +1317,7 @@ export function FumeWatchExperience() {
                     <span>Total FRP</span>
                   </div>
                   <p className="mb-2 font-mono text-[8px] tracking-[0.08em] text-[#8d877f]">
-                    Click any fire for Hazard Index &amp; 12–24h spread forecast
+                    Click any fire for Hazard, 12–24h spread &amp; 24h PM2.5 grid
                   </p>
 
                   {feedStatus === "loading" && !topClusters.length ? (
